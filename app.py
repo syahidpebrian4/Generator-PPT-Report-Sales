@@ -187,30 +187,41 @@ def extract_store_sales_raw(ws, store_code):
                 break
 
     if found_row == -1:
-        return None, None
+        return None, None, None
 
     start_row = found_row + 4
-    # FF(9), MS(12), DF(15), NF(21), NOI(24), NOC(27), Basket(30) tahun 2026
-    target_cols = [4, 5, 6, 7, 9, 12, 15, 21, 24, 27, 30]
+    # Slide 3: FF(9), MS(12), DF(15), NF(21), NOI(24), NOC(27), Basket(30) tahun 2026
+    cols_2026 = [4, 5, 6, 7, 9, 12, 15, 21, 24, 27, 30]
+    # Slide 4: FF(10), MS(13), DF(16), NF(22), NOI(25), NOC(28), Basket(31) kolom G/R
+    cols_gr = [4, 5, 6, 7, 10, 13, 16, 22, 25, 28, 31]
     
-    formatted_data = []
-    numeric_data = []
+    formatted_2026 = []
+    numeric_2026 = []
+    formatted_gr = []
     
     for r in range(7):
         curr_row = start_row + r
-        row_fmt = []
-        row_num = []
-        for idx, c in enumerate(target_cols):
-            val = ws.cell(row=curr_row, column=c).value
-            row_fmt.append(format_cell_value(val, is_sales=(idx in [0, 4, 5, 6, 7, 8, 9, 10])))
-            try:
-                row_num.append(float(val) if val is not None else 0.0)
-            except Exception:
-                row_num.append(0.0)
-        formatted_data.append(row_fmt)
-        numeric_data.append(row_num)
+        row_fmt_26 = []
+        row_num_26 = []
+        row_fmt_gr = []
         
-    return formatted_data, numeric_data
+        for idx, c in enumerate(cols_2026):
+            val = ws.cell(row=curr_row, column=c).value
+            row_fmt_26.append(format_cell_value(val, is_sales=(idx in [0, 4, 5, 6, 7, 8, 9, 10])))
+            try:
+                row_num_26.append(float(val) if val is not None else 0.0)
+            except Exception:
+                row_num_26.append(0.0)
+                
+        for idx, c in enumerate(cols_gr):
+            val_gr = ws.cell(row=curr_row, column=c).value
+            row_fmt_gr.append(format_cell_value(val_gr, is_sales=(idx == 0)))
+            
+        formatted_2026.append(row_fmt_26)
+        numeric_2026.append(row_num_26)
+        formatted_gr.append(row_fmt_gr)
+        
+    return formatted_2026, numeric_2026, formatted_gr
 
 def extract_store_data_rowdata(df_raw, store_code):
     clean_code_5 = str(store_code).zfill(5)
@@ -427,12 +438,12 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
 
                 stores = REGION_MAP[reg]
                 for store in stores:
-                    sales_fmt_lw, sales_num_lw = extract_store_sales_raw(ws_sales_lw, store["code"])
-                    sales_fmt_tw, sales_num_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
+                    sales_fmt_lw, sales_num_lw, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
+                    sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
                     enduser_data = extract_store_data_rowdata(df_rowdata, store["code"])
                     
                     if sales_fmt_tw and sales_fmt_lw:
-                        # Slide Perbandingan
+                        # Slide Perbandingan (Slide 3 -> pakai 2026)
                         temp_prs_cmp = Presentation(TEMPLATE_PPT_PATH)
                         slide_cmp = temp_prs_cmp.slides[2]
                         for shape in slide_cmp.shapes:
@@ -468,7 +479,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                         for shape in slide_cmp.shapes:
                             new_slide_cmp.shapes._spTree.append(shape.element)
 
-                        # Slide Detail Store
+                        # Slide Detail Store (Slide 4 -> pakai G/R)
                         temp_prs_dtl = Presentation(TEMPLATE_PPT_PATH)
                         slide_dtl = temp_prs_dtl.slides[3]
                         for shape in slide_dtl.shapes:
@@ -483,7 +494,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                             if shape.has_table:
                                 table = shape.table
                                 if len(table.columns) >= 10:
-                                    for r_idx, row_data in enumerate(sales_fmt_tw):
+                                    for r_idx, row_data in enumerate(sales_fmt_gr_tw):
                                         for c_idx, val in enumerate(row_data):
                                             row_target = r_idx + 2
                                             col_target = c_idx + 2
@@ -502,14 +513,14 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                         top5_service = get_top5_products_str(df_top5, store["code"], 40)
                         top5_enduser = get_top5_products_str(df_top5, store["code"], 50)
 
-                        gap_retail = sales_fmt_tw[0][2] if len(sales_fmt_tw) > 0 else ""
-                        gr_retail = sales_fmt_tw[0][3] if len(sales_fmt_tw) > 0 else ""
-                        gap_horeka = sales_fmt_tw[1][2] if len(sales_fmt_tw) > 1 else ""
-                        gr_horeka = sales_fmt_tw[1][3] if len(sales_fmt_tw) > 1 else ""
-                        gap_service = sales_fmt_tw[2][2] if len(sales_fmt_tw) > 2 else ""
-                        gr_service = sales_fmt_tw[2][3] if len(sales_fmt_tw) > 2 else ""
-                        gap_enduser = sales_fmt_tw[4][2] if len(sales_fmt_tw) > 4 else ""
-                        gr_enduser = sales_fmt_tw[4][3] if len(sales_fmt_tw) > 4 else ""
+                        gap_retail = sales_fmt_gr_tw[0][2] if len(sales_fmt_gr_tw) > 0 else ""
+                        gr_retail = sales_fmt_gr_tw[0][3] if len(sales_fmt_gr_tw) > 0 else ""
+                        gap_horeka = sales_fmt_gr_tw[1][2] if len(sales_fmt_gr_tw) > 1 else ""
+                        gr_horeka = sales_fmt_gr_tw[1][3] if len(sales_fmt_gr_tw) > 1 else ""
+                        gap_service = sales_fmt_gr_tw[2][2] if len(sales_fmt_gr_tw) > 2 else ""
+                        gr_service = sales_fmt_gr_tw[2][3] if len(sales_fmt_gr_tw) > 2 else ""
+                        gap_enduser = sales_fmt_gr_tw[4][2] if len(sales_fmt_gr_tw) > 4 else ""
+                        gr_enduser = sales_fmt_gr_tw[4][3] if len(sales_fmt_gr_tw) > 4 else ""
 
                         for shape in slide_dtl.shapes:
                             if shape.has_text_frame:
@@ -561,12 +572,12 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 # Slide Toko-Toko
                 stores = REGION_MAP[reg]
                 for store in stores:
-                    sales_fmt_lw, sales_num_lw = extract_store_sales_raw(ws_sales_lw, store["code"])
-                    sales_fmt_tw, sales_num_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
+                    sales_fmt_lw, sales_num_lw, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
+                    sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
                     enduser_data = extract_store_data_rowdata(df_rowdata, store["code"])
                     
                     if sales_fmt_tw and sales_fmt_lw:
-                        # Slide Perbandingan
+                        # Slide Perbandingan (Slide 3 -> pakai 2026)
                         temp_prs_cmp = Presentation(TEMPLATE_PPT_PATH)
                         slide_cmp = temp_prs_cmp.slides[2]
                         for shape in slide_cmp.shapes:
@@ -602,7 +613,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                         for shape in slide_cmp.shapes:
                             new_slide_cmp.shapes._spTree.append(shape.element)
 
-                        # Slide Detail Store
+                        # Slide Detail Store (Slide 4 -> pakai G/R)
                         temp_prs_dtl = Presentation(TEMPLATE_PPT_PATH)
                         slide_dtl = temp_prs_dtl.slides[3]
                         for shape in slide_dtl.shapes:
@@ -617,7 +628,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                             if shape.has_table:
                                 table = shape.table
                                 if len(table.columns) >= 10:
-                                    for r_idx, row_data in enumerate(sales_fmt_tw):
+                                    for r_idx, row_data in enumerate(sales_fmt_gr_tw):
                                         for c_idx, val in enumerate(row_data):
                                             row_target = r_idx + 2
                                             col_target = c_idx + 2
@@ -636,14 +647,14 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                         top5_service = get_top5_products_str(df_top5, store["code"], 40)
                         top5_enduser = get_top5_products_str(df_top5, store["code"], 50)
 
-                        gap_retail = sales_fmt_tw[0][2] if len(sales_fmt_tw) > 0 else ""
-                        gr_retail = sales_fmt_tw[0][3] if len(sales_fmt_tw) > 0 else ""
-                        gap_horeka = sales_fmt_tw[1][2] if len(sales_fmt_tw) > 1 else ""
-                        gr_horeka = sales_fmt_tw[1][3] if len(sales_fmt_tw) > 1 else ""
-                        gap_service = sales_fmt_tw[2][2] if len(sales_fmt_tw) > 2 else ""
-                        gr_service = sales_fmt_tw[2][3] if len(sales_fmt_tw) > 2 else ""
-                        gap_enduser = sales_fmt_tw[4][2] if len(sales_fmt_tw) > 4 else ""
-                        gr_enduser = sales_fmt_tw[4][3] if len(sales_fmt_tw) > 4 else ""
+                        gap_retail = sales_fmt_gr_tw[0][2] if len(sales_fmt_gr_tw) > 0 else ""
+                        gr_retail = sales_fmt_gr_tw[0][3] if len(sales_fmt_gr_tw) > 0 else ""
+                        gap_horeka = sales_fmt_gr_tw[1][2] if len(sales_fmt_gr_tw) > 1 else ""
+                        gr_horeka = sales_fmt_gr_tw[1][3] if len(sales_fmt_gr_tw) > 1 else ""
+                        gap_service = sales_fmt_gr_tw[2][2] if len(sales_fmt_gr_tw) > 2 else ""
+                        gr_service = sales_fmt_gr_tw[2][3] if len(sales_fmt_gr_tw) > 2 else ""
+                        gap_enduser = sales_fmt_gr_tw[4][2] if len(sales_fmt_gr_tw) > 4 else ""
+                        gr_enduser = sales_fmt_gr_tw[4][3] if len(sales_fmt_gr_tw) > 4 else ""
 
                         for shape in slide_dtl.shapes:
                             if shape.has_text_frame:
