@@ -169,6 +169,14 @@ def format_integer_value(val):
     except Exception:
         return str(val).strip()
 
+def _to_float(val):
+    if val is None or str(val).strip() == "":
+        return 0.0
+    try:
+        return float(str(val).replace(",", "").replace("▲", "-").strip())
+    except Exception:
+        return 0.0
+
 def extract_store_sales_raw(ws, store_code):
     clean_target = str(int(store_code))
     found_row = -1
@@ -187,7 +195,7 @@ def extract_store_sales_raw(ws, store_code):
                 break
 
     if found_row == -1:
-        return None, None, None
+        return None, None, None, None
 
     start_row = found_row + 4
     # Slide 3: FF(9), MS(12), DF(15), NF(21), NOI(24), NOC(27), Basket(30) tahun 2026
@@ -220,8 +228,45 @@ def extract_store_sales_raw(ws, store_code):
         formatted_2026.append(row_fmt_26)
         numeric_2026.append(row_num_26)
         formatted_gr.append(row_fmt_gr)
+
+    # Ekstrak tabel PROFESIONAL (baris Prof Cust = start_row + 3)
+    row_prof = start_row + 3
+    prof_div_cols = [
+        (9, 8, 10),    # Fresh Food: Actual=I(9), LY=H(8), G/R=J(10)
+        (12, 11, 13),  # Meal Solution: Actual=L(12), LY=K(11), G/R=M(13)
+        (15, 14, 16),  # Dry Food: Actual=O(15), LY=N(14), G/R=P(16)
+        (21, 20, 22),  # Non Food: Actual=U(21), LY=T(20), G/R=V(22)
+    ]
+    prof_rows = []
+    sum_act = 0.0
+    sum_ly = 0.0
+
+    for col_act, col_ly, col_gr in prof_div_cols:
+        act_num = _to_float(ws.cell(row=row_prof, column=col_act).value)
+        ly_num = _to_float(ws.cell(row=row_prof, column=col_ly).value)
+        gr_val = ws.cell(row=row_prof, column=col_gr).value
+        gap_num = act_num - ly_num
+
+        sum_act += act_num
+        sum_ly += ly_num
+
+        prof_rows.append([
+            format_integer_value(act_num),
+            format_integer_value(ly_num),
+            format_cell_value(gr_val),
+            format_cell_value(gap_num)
+        ])
+
+    tot_gap = sum_act - sum_ly
+    tot_gr = ((sum_act - sum_ly) / sum_ly * 100) if sum_ly != 0 else 0.0
+    prof_rows.append([
+        format_integer_value(sum_act),
+        format_integer_value(sum_ly),
+        format_cell_value(tot_gr),
+        format_cell_value(tot_gap)
+    ])
         
-    return formatted_2026, numeric_2026, formatted_gr
+    return formatted_2026, numeric_2026, formatted_gr, prof_rows
 
 def extract_store_data_rowdata(df_raw, store_code):
     clean_code_5 = str(store_code).zfill(5)
@@ -315,6 +360,72 @@ def get_top5_products_str(df_top5, store_code, cust_grp_code):
             top_items.append(f"{p_clean} {g_val} Mio")
         
     return top_items
+
+def populate_detail_slide(slide_dtl, store, str_mtd_header, sales_fmt_gr_tw, prof_rows, enduser_data, df_top5):
+    for shape in slide_dtl.shapes:
+        if shape.has_text_frame:
+            text_content = shape.text_frame.text
+            if "Store" in text_content or "PASAR REBO" in text_content:
+                set_store_name_text(shape, store['name'])
+            elif "Performance by Customer" in text_content or "MTD" in text_content:
+                set_header_text_formatted(shape, f"■ {str_mtd_header}", font_size=12)
+
+    for shape in slide_dtl.shapes:
+        if shape.has_table:
+            table = shape.table
+            if len(table.columns) >= 10:
+                for r_idx, row_data in enumerate(sales_fmt_gr_tw):
+                    for c_idx, val in enumerate(row_data):
+                        row_target = r_idx + 2
+                        col_target = c_idx + 2
+                        if row_target < len(table.rows) and col_target < len(table.columns):
+                            set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=12)
+            elif len(table.columns) < 10:
+                first_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[0].cells]) if len(table.rows) > 0 else ""
+                second_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[1].cells]) if len(table.rows) > 1 else ""
+                is_prof_table = ("profesional" in first_row_txt) or ("profesional" in second_row_txt) or (shape.left < 3500000)
+
+                if is_prof_table and prof_rows:
+                    for r_idx, row_data in enumerate(prof_rows):
+                        for c_idx, val in enumerate(row_data):
+                            row_target = r_idx + 2
+                            col_target = c_idx + 1
+                            if row_target < len(table.rows) and col_target < len(table.columns):
+                                set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=8)
+                elif not is_prof_table and enduser_data:
+                    for r_idx, row_data in enumerate(enduser_data):
+                        for c_idx, val in enumerate(row_data):
+                            row_target = r_idx + 2
+                            col_target = c_idx + 1
+                            if row_target < len(table.rows) and col_target < len(table.columns):
+                                set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=8)
+
+    top5_retail = get_top5_products_str(df_top5, store["code"], 20)
+    top5_horeka = get_top5_products_str(df_top5, store["code"], 30)
+    top5_service = get_top5_products_str(df_top5, store["code"], 40)
+    top5_enduser = get_top5_products_str(df_top5, store["code"], 50)
+
+    gap_retail = sales_fmt_gr_tw[0][2] if len(sales_fmt_gr_tw) > 0 else ""
+    gr_retail = sales_fmt_gr_tw[0][3] if len(sales_fmt_gr_tw) > 0 else ""
+    gap_horeka = sales_fmt_gr_tw[1][2] if len(sales_fmt_gr_tw) > 1 else ""
+    gr_horeka = sales_fmt_gr_tw[1][3] if len(sales_fmt_gr_tw) > 1 else ""
+    gap_service = sales_fmt_gr_tw[2][2] if len(sales_fmt_gr_tw) > 2 else ""
+    gr_service = sales_fmt_gr_tw[2][3] if len(sales_fmt_gr_tw) > 2 else ""
+    gap_enduser = sales_fmt_gr_tw[4][2] if len(sales_fmt_gr_tw) > 4 else ""
+    gr_enduser = sales_fmt_gr_tw[4][3] if len(sales_fmt_gr_tw) > 4 else ""
+
+    for shape in slide_dtl.shapes:
+        if shape.has_text_frame:
+            tf = shape.text_frame
+            text_full = tf.text
+            if "GAP Retail" in text_full or "GAP Horeka" in text_full or "GAP Service" in text_full:
+                tf.clear()
+                add_analysis_block(tf, "GAP Retail", gap_retail, gr_retail, top5_retail)
+                add_analysis_block(tf, "GAP Horeka", gap_horeka, gr_horeka, top5_horeka)
+                add_analysis_block(tf, "GAP Service", gap_service, gr_service, top5_service)
+            elif "Sales" in text_full or len(text_full.strip()) == 0 and shape.top > 4000000:
+                tf.clear()
+                add_analysis_block(tf, "Sales", gap_enduser, gr_enduser, top5_enduser)
 
 def set_cell_text_center(cell, text, font_size=12):
     cell.text = str(text)
@@ -438,8 +549,8 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
 
                 stores = REGION_MAP[reg]
                 for store in stores:
-                    sales_fmt_lw, sales_num_lw, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
-                    sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
+                    sales_fmt_lw, sales_num_lw, _, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
+                    sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
                     enduser_data = extract_store_data_rowdata(df_rowdata, store["code"])
                     
                     if sales_fmt_tw and sales_fmt_lw:
@@ -479,61 +590,10 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                         for shape in slide_cmp.shapes:
                             new_slide_cmp.shapes._spTree.append(shape.element)
 
-                        # Slide Detail Store (Slide 4 -> pakai G/R)
+                        # Slide Detail Store (Slide 4 -> pakai G/R + tabel PROFESIONAL)
                         temp_prs_dtl = Presentation(TEMPLATE_PPT_PATH)
                         slide_dtl = temp_prs_dtl.slides[3]
-                        for shape in slide_dtl.shapes:
-                            if shape.has_text_frame:
-                                text_content = shape.text_frame.text
-                                if "Store" in text_content or "PASAR REBO" in text_content:
-                                    set_store_name_text(shape, store['name'])
-                                elif "Performance by Customer" in text_content or "MTD" in text_content:
-                                    set_header_text_formatted(shape, f"■ {str_mtd_header}", font_size=12)
-
-                        for shape in slide_dtl.shapes:
-                            if shape.has_table:
-                                table = shape.table
-                                if len(table.columns) >= 10:
-                                    for r_idx, row_data in enumerate(sales_fmt_gr_tw):
-                                        for c_idx, val in enumerate(row_data):
-                                            row_target = r_idx + 2
-                                            col_target = c_idx + 2
-                                            if row_target < len(table.rows) and col_target < len(table.columns):
-                                                set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=12)
-                                elif len(table.columns) < 10 and enduser_data:
-                                    for r_idx, row_data in enumerate(enduser_data):
-                                        for c_idx, val in enumerate(row_data):
-                                            row_target = r_idx + 2
-                                            col_target = c_idx + 1
-                                            if row_target < len(table.rows) and col_target < len(table.columns):
-                                                set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=8)
-
-                        top5_retail = get_top5_products_str(df_top5, store["code"], 20)
-                        top5_horeka = get_top5_products_str(df_top5, store["code"], 30)
-                        top5_service = get_top5_products_str(df_top5, store["code"], 40)
-                        top5_enduser = get_top5_products_str(df_top5, store["code"], 50)
-
-                        gap_retail = sales_fmt_gr_tw[0][2] if len(sales_fmt_gr_tw) > 0 else ""
-                        gr_retail = sales_fmt_gr_tw[0][3] if len(sales_fmt_gr_tw) > 0 else ""
-                        gap_horeka = sales_fmt_gr_tw[1][2] if len(sales_fmt_gr_tw) > 1 else ""
-                        gr_horeka = sales_fmt_gr_tw[1][3] if len(sales_fmt_gr_tw) > 1 else ""
-                        gap_service = sales_fmt_gr_tw[2][2] if len(sales_fmt_gr_tw) > 2 else ""
-                        gr_service = sales_fmt_gr_tw[2][3] if len(sales_fmt_gr_tw) > 2 else ""
-                        gap_enduser = sales_fmt_gr_tw[4][2] if len(sales_fmt_gr_tw) > 4 else ""
-                        gr_enduser = sales_fmt_gr_tw[4][3] if len(sales_fmt_gr_tw) > 4 else ""
-
-                        for shape in slide_dtl.shapes:
-                            if shape.has_text_frame:
-                                tf = shape.text_frame
-                                text_full = tf.text
-                                if "GAP Retail" in text_full or "GAP Horeka" in text_full or "GAP Service" in text_full:
-                                    tf.clear()
-                                    add_analysis_block(tf, "GAP Retail", gap_retail, gr_retail, top5_retail)
-                                    add_analysis_block(tf, "GAP Horeka", gap_horeka, gr_horeka, top5_horeka)
-                                    add_analysis_block(tf, "GAP Service", gap_service, gr_service, top5_service)
-                                elif "Sales" in text_full or len(text_full.strip()) == 0 and shape.top > 4000000:
-                                    tf.clear()
-                                    add_analysis_block(tf, "Sales", gap_enduser, gr_enduser, top5_enduser)
+                        populate_detail_slide(slide_dtl, store, str_mtd_header, sales_fmt_gr_tw, prof_rows_tw, enduser_data, df_top5)
 
                         new_slide_dtl = prs.slides.add_slide(blank_layout)
                         for shape in slide_dtl.shapes:
@@ -572,8 +632,8 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 # Slide Toko-Toko
                 stores = REGION_MAP[reg]
                 for store in stores:
-                    sales_fmt_lw, sales_num_lw, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
-                    sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
+                    sales_fmt_lw, sales_num_lw, _, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
+                    sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
                     enduser_data = extract_store_data_rowdata(df_rowdata, store["code"])
                     
                     if sales_fmt_tw and sales_fmt_lw:
@@ -613,61 +673,10 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                         for shape in slide_cmp.shapes:
                             new_slide_cmp.shapes._spTree.append(shape.element)
 
-                        # Slide Detail Store (Slide 4 -> pakai G/R)
+                        # Slide Detail Store (Slide 4 -> pakai G/R + tabel PROFESIONAL)
                         temp_prs_dtl = Presentation(TEMPLATE_PPT_PATH)
                         slide_dtl = temp_prs_dtl.slides[3]
-                        for shape in slide_dtl.shapes:
-                            if shape.has_text_frame:
-                                text_content = shape.text_frame.text
-                                if "Store" in text_content or "PASAR REBO" in text_content:
-                                    set_store_name_text(shape, store['name'])
-                                elif "Performance by Customer" in text_content or "MTD" in text_content:
-                                    set_header_text_formatted(shape, f"■ {str_mtd_header}", font_size=12)
-
-                        for shape in slide_dtl.shapes:
-                            if shape.has_table:
-                                table = shape.table
-                                if len(table.columns) >= 10:
-                                    for r_idx, row_data in enumerate(sales_fmt_gr_tw):
-                                        for c_idx, val in enumerate(row_data):
-                                            row_target = r_idx + 2
-                                            col_target = c_idx + 2
-                                            if row_target < len(table.rows) and col_target < len(table.columns):
-                                                set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=12)
-                                elif len(table.columns) < 10 and enduser_data:
-                                    for r_idx, row_data in enumerate(enduser_data):
-                                        for c_idx, val in enumerate(row_data):
-                                            row_target = r_idx + 2
-                                            col_target = c_idx + 1
-                                            if row_target < len(table.rows) and col_target < len(table.columns):
-                                                set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=8)
-
-                        top5_retail = get_top5_products_str(df_top5, store["code"], 20)
-                        top5_horeka = get_top5_products_str(df_top5, store["code"], 30)
-                        top5_service = get_top5_products_str(df_top5, store["code"], 40)
-                        top5_enduser = get_top5_products_str(df_top5, store["code"], 50)
-
-                        gap_retail = sales_fmt_gr_tw[0][2] if len(sales_fmt_gr_tw) > 0 else ""
-                        gr_retail = sales_fmt_gr_tw[0][3] if len(sales_fmt_gr_tw) > 0 else ""
-                        gap_horeka = sales_fmt_gr_tw[1][2] if len(sales_fmt_gr_tw) > 1 else ""
-                        gr_horeka = sales_fmt_gr_tw[1][3] if len(sales_fmt_gr_tw) > 1 else ""
-                        gap_service = sales_fmt_gr_tw[2][2] if len(sales_fmt_gr_tw) > 2 else ""
-                        gr_service = sales_fmt_gr_tw[2][3] if len(sales_fmt_gr_tw) > 2 else ""
-                        gap_enduser = sales_fmt_gr_tw[4][2] if len(sales_fmt_gr_tw) > 4 else ""
-                        gr_enduser = sales_fmt_gr_tw[4][3] if len(sales_fmt_gr_tw) > 4 else ""
-
-                        for shape in slide_dtl.shapes:
-                            if shape.has_text_frame:
-                                tf = shape.text_frame
-                                text_full = tf.text
-                                if "GAP Retail" in text_full or "GAP Horeka" in text_full or "GAP Service" in text_full:
-                                    tf.clear()
-                                    add_analysis_block(tf, "GAP Retail", gap_retail, gr_retail, top5_retail)
-                                    add_analysis_block(tf, "GAP Horeka", gap_horeka, gr_horeka, top5_horeka)
-                                    add_analysis_block(tf, "GAP Service", gap_service, gr_service, top5_service)
-                                elif "Sales" in text_full or len(text_full.strip()) == 0 and shape.top > 4000000:
-                                    tf.clear()
-                                    add_analysis_block(tf, "Sales", gap_enduser, gr_enduser, top5_enduser)
+                        populate_detail_slide(slide_dtl, store, str_mtd_header, sales_fmt_gr_tw, prof_rows_tw, enduser_data, df_top5)
 
                         new_slide_dtl = prs_all.slides.add_slide(blank_layout)
                         for shape in slide_dtl.shapes:
