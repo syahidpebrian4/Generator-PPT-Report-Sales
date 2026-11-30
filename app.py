@@ -95,7 +95,7 @@ with col_up2:
 
 col_up3, col_up4 = st.columns(2)
 with col_up3:
-    excel_file_enduser = st.file_uploader("Sales Value (.xlsx)", type=["xlsx", "xls"])
+    excel_file_enduser = st.file_uploader("Mentah End User (.xlsx)", type=["xlsx", "xls"])
 with col_up4:
     excel_file_top5 = st.file_uploader("TOP 50 GAP By Prod (.xlsx)", type=["xlsx", "xls"])
 
@@ -117,7 +117,7 @@ REGION_MAP = {
         {"code": "06008", "name": "Cibitung"}, {"code": "06018", "name": "Bekasi"},
         {"code": "06023", "name": "Cikarang"}, {"code": "06024", "name": "Cirebon"},
         {"code": "06026", "name": "Bogor"}, {"code": "06027", "name": "Tasikmalaya"},
-        {"code": "06030", "name": "Pakansari"}, {"code": "06034", "name": "Karawang"},
+        {"code": "06030", "name": "Pakansari"}, {"code": "06034", "name": "Kerawang"},
         {"code": "06036", "name": "Cimahi"}, {"code": "06038", "name": "Tegal"}
     ],
     "Region 3": [
@@ -190,7 +190,8 @@ def extract_store_sales_raw(ws, store_code):
         return None, None
 
     start_row = found_row + 4
-    target_cols = [4, 5, 6, 7, 10, 13, 16, 22, 25, 28, 31]
+    # Hanya FF(9), MS(12), DF(15), NF(21) yang diubah; kolom lainnya tetap
+    target_cols = [4, 5, 6, 7, 9, 12, 15, 21, 25, 28, 31]
     
     formatted_data = []
     numeric_data = []
@@ -201,7 +202,7 @@ def extract_store_sales_raw(ws, store_code):
         row_num = []
         for idx, c in enumerate(target_cols):
             val = ws.cell(row=curr_row, column=c).value
-            row_fmt.append(format_cell_value(val, is_sales=(idx == 0)))
+            row_fmt.append(format_cell_value(val, is_sales=(idx in [0, 4, 5, 6, 7])))
             try:
                 row_num.append(float(val) if val is not None else 0.0)
             except Exception:
@@ -298,7 +299,6 @@ def get_top5_products_str(df_top5, store_code, cust_grp_code):
             abs_mio = abs(num_mio)
             formatted_num = f"{abs_mio:,.0f}"
             sign = "▲" if num < 0 else ""
-            # Menggunakan "Mio" (M besar)
             top_items.append(f"{p_clean} {sign}{formatted_num} Mio")
         except Exception:
             top_items.append(f"{p_clean} {g_val} Mio")
@@ -374,7 +374,6 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     p_head.font.bold = True
     p_head.font.color.rgb = RGBColor(0, 0, 0)
     
-    # Membuat setiap item Top 5 produk turun ke baris baru masing-masing (per baris)
     for item in top5_list:
         p_item = tf.add_paragraph()
         p_item.text = item
@@ -385,7 +384,6 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
         p_item.font.bold = False
         p_item.font.color.rgb = RGBColor(0, 0, 0)
         
-    # Spasi antar kategori (misal dari Retail ke Horeka)
     if top5_list:
         if len(tf.paragraphs) > 0:
             tf.paragraphs[-1].space_after = Pt(4)
@@ -464,7 +462,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                                                 val_tw = sales_num_tw[grp_idx][c_idx]
                                                 val_lw = sales_num_lw[grp_idx][c_idx]
                                                 gap_calc = val_tw - val_lw
-                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx == 0)), font_size=12)
+                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7])), font_size=12)
 
                         new_slide_cmp = prs.slides.add_slide(blank_layout)
                         for shape in slide_cmp.shapes:
@@ -598,7 +596,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                                                 val_tw = sales_num_tw[grp_idx][c_idx]
                                                 val_lw = sales_num_lw[grp_idx][c_idx]
                                                 gap_calc = val_tw - val_lw
-                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx == 0)), font_size=12)
+                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7])), font_size=12)
 
                         new_slide_cmp = prs_all.slides.add_slide(blank_layout)
                         for shape in slide_cmp.shapes:
