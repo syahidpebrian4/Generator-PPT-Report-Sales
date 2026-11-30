@@ -190,8 +190,8 @@ def extract_store_sales_raw(ws, store_code):
         return None, None
 
     start_row = found_row + 4
-    # Hanya FF(9), MS(12), DF(15), NF(21) yang diubah; kolom lainnya tetap
-    target_cols = [4, 5, 6, 7, 9, 12, 15, 21, 25, 28, 31]
+    # FF(9), MS(12), DF(15), NF(21), NOI(24), NOC(27), Basket(30) tahun 2026
+    target_cols = [4, 5, 6, 7, 9, 12, 15, 21, 24, 27, 30]
     
     formatted_data = []
     numeric_data = []
@@ -202,7 +202,7 @@ def extract_store_sales_raw(ws, store_code):
         row_num = []
         for idx, c in enumerate(target_cols):
             val = ws.cell(row=curr_row, column=c).value
-            row_fmt.append(format_cell_value(val, is_sales=(idx in [0, 4, 5, 6, 7])))
+            row_fmt.append(format_cell_value(val, is_sales=(idx in [0, 4, 5, 6, 7, 8, 9, 10])))
             try:
                 row_num.append(float(val) if val is not None else 0.0)
             except Exception:
@@ -462,7 +462,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                                                 val_tw = sales_num_tw[grp_idx][c_idx]
                                                 val_lw = sales_num_lw[grp_idx][c_idx]
                                                 gap_calc = val_tw - val_lw
-                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7])), font_size=12)
+                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=12)
 
                         new_slide_cmp = prs.slides.add_slide(blank_layout)
                         for shape in slide_cmp.shapes:
@@ -596,7 +596,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                                                 val_tw = sales_num_tw[grp_idx][c_idx]
                                                 val_lw = sales_num_lw[grp_idx][c_idx]
                                                 gap_calc = val_tw - val_lw
-                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7])), font_size=12)
+                                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=12)
 
                         new_slide_cmp = prs_all.slides.add_slide(blank_layout)
                         for shape in slide_cmp.shapes:
