@@ -168,12 +168,7 @@ def format_integer_value(val):
     except Exception:
         return str(val).strip()
 
-def _apply_font(tf_or_cell, font_size=None, bold=None, align=None):
-    if hasattr(tf_or_cell, "vertical_anchor"):
-        tf_or_cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-        tf = tf_or_cell.text_frame
-    else:
-        tf = tf_or_cell
+def _apply_font_tf(tf, font_size=None, bold=None, align=None):
     for p in tf.paragraphs:
         if align is not None:
             p.alignment = align
@@ -189,14 +184,18 @@ def _apply_font(tf_or_cell, font_size=None, bold=None, align=None):
             if bold is not None:
                 r.font.bold = bold
 
+def _apply_font_cell(cell, font_size=None, bold=None, align=None):
+    cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+    _apply_font_tf(cell.text_frame, font_size=font_size, bold=bold, align=align)
+
 def normalize_slide_fonts(slide):
     for shape in slide.shapes:
         if shape.has_text_frame:
-            _apply_font(shape.text_frame)
+            _apply_font_tf(shape.text_frame)
         if shape.has_table:
             for row in shape.table.rows:
                 for cell in row.cells:
-                    _apply_font(cell)
+                    _apply_font_cell(cell)
 
 def index_ppt_sheet(file_bytes):
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
@@ -347,8 +346,8 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
     cache = {}
     for code in store_codes:
         pnl_26 = pnl_agg.get(code, 0.0)
-        rows_cmp_actual = []  # Slide 3: Actual (Sales, C/R, Gap, G/R), Div Actual (FF, MS, DF, NF), Cust Actual (NOI, NOC, Basket)
-        rows_gr = []          # Slide 4: Sales, C/R, Gap, G/R, Div G/R (FF, MS, DF, NF), Cust G/R (NOI, NOC, Basket)
+        rows_cmp_actual = []
+        rows_gr = []
         rows_num = []
 
         for label in ["Small", "Medium", "Big"]:
@@ -486,21 +485,21 @@ def index_top5(top5_file):
 
 def set_cell_text_center(cell, text, font_size=9.5, bold=False):
     cell.text = str(text)
-    _apply_font(cell, font_size=font_size, bold=bold, align=PP_ALIGN.CENTER)
+    _apply_font_cell(cell, font_size=font_size, bold=bold, align=PP_ALIGN.CENTER)
 
 def set_header_text_formatted(shape, text_content, font_size=12):
     shape.text_frame.text = text_content
-    _apply_font(shape.text_frame, font_size=font_size, bold=True)
+    _apply_font_tf(shape.text_frame, font_size=font_size, bold=True)
 
 def set_store_name_text(shape, store_name):
     tf = shape.text_frame
     tf.text = f"■ Store {store_name}"
-    _apply_font(tf, font_size=18, bold=True)
+    _apply_font_tf(tf, font_size=18, bold=True)
 
 def set_region_slide_title(shape, text_content):
     tf = shape.text_frame
     tf.text = text_content
-    _apply_font(tf, font_size=36, bold=True, align=PP_ALIGN.CENTER)
+    _apply_font_tf(tf, font_size=36, bold=True, align=PP_ALIGN.CENTER)
 
 def update_cover_date(prs, date_str):
     for shape in prs.slides[0].shapes:
@@ -508,7 +507,7 @@ def update_cover_date(prs, date_str):
             text = shape.text_frame.text.strip()
             if any(m in text for m in ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December", "202"]) or text.isdigit():
                 shape.text_frame.text = date_str
-                _apply_font(shape.text_frame, font_size=20, align=PP_ALIGN.CENTER)
+                _apply_font_tf(shape.text_frame, font_size=20, align=PP_ALIGN.CENTER)
     normalize_slide_fonts(prs.slides[0])
 
 def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
