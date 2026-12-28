@@ -114,6 +114,19 @@ for div_name, cat_list in {
 
 DIV_ORDER = ["Fresh Food", "Meal Solution", "Dry Food", "Non Food Int"]
 
+ROW_LABELS_ORDER = [
+    "small",
+    "medium",
+    "big",
+    "retailer",
+    "horeka",
+    "services",
+    "professional",
+    "end user",
+    "trader",
+    "total all",
+]
+
 def _to_float(val):
     if val is None or str(val).strip() == "":
         return 0.0
@@ -198,7 +211,7 @@ def index_ppt_sheet(file_bytes):
     return result
 
 def parse_sales_block(block):
-    cols_2026 = [3, 4, 5, 6, 8, 11, 14, 20, 23, 26, 29]  # 0-based
+    cols_2026 = [3, 4, 5, 6, 8, 11, 14, 20, 23, 26, 29]
     cols_gr = [3, 4, 5, 6, 9, 12, 15, 21, 24, 27, 30]
 
     fmt_26, num_26, fmt_gr = [], [], []
@@ -237,14 +250,14 @@ def parse_sales_block(block):
     return fmt_26, num_26, fmt_gr, prof_rows
 
 def aggregate_rd_pnl_rcust(tw_bytes):
-    """Agregasi RD, Pnl, RcustEx ke dict kecil lalu buang DataFrame."""
+    """Agregasi RD, Pnl, RcustEx ke dict kecil lalu tutup workbook."""
     wb = openpyxl.load_workbook(io.BytesIO(tw_bytes), read_only=True, data_only=True)
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
 
-    rd_agg = {}      # (store, yr, grp) -> net_mio
-    rd_div_agg = {}  # (store, yr, grp, rema) -> net_mio
-    pnl_agg = {}     # store -> total_2026_mio
-    rc_agg = {}      # (store, yr, grp) -> [noi, noc]
+    rd_agg = {}
+    rd_div_agg = {}
+    pnl_agg = {}
+    rc_agg = {}
 
     if "rd" in sheet_lookup:
         ws = wb[sheet_lookup["rd"]]
@@ -362,12 +375,11 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
     return cache
 
 def aggregate_enduser(enduser_file):
-    df = pd.read_excel(enduser_file, sheet_name="Rowdata", header=None) if False else None
     wb = openpyxl.load_workbook(io.BytesIO(enduser_file.getvalue()), read_only=True, data_only=True)
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
     ws = wb[sheet_lookup.get("rowdata", wb.sheetnames[0])]
 
-    agg = {}  # (store, div) -> [act_mio, ly_mio]
+    agg = {}
     first = True
     for row in ws.iter_rows(values_only=True):
         if first:
@@ -387,7 +399,6 @@ def aggregate_enduser(enduser_file):
         cur[1] += ly
         agg[(store, div)] = cur
     wb.close()
-    del df
 
     result = {}
     all_stores = {k[0] for k in agg.keys()}
@@ -409,7 +420,7 @@ def index_top5(top5_file):
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
     ws = wb[sheet_lookup.get("by_prod", wb.sheetnames[0])]
 
-    grouped = {}  # (store, grp_code) -> list[str]
+    grouped = {}
     first = True
     for row in ws.iter_rows(values_only=True):
         if first:
@@ -438,7 +449,7 @@ def index_top5(top5_file):
     wb.close()
     return grouped
 
-def set_cell_text_center(cell, text, font_size=11):
+def set_cell_text_center(cell, text, font_size=10):
     cell.text = str(text)
     cell.vertical_anchor = MSO_ANCHOR.MIDDLE
     for p in cell.text_frame.paragraphs:
@@ -513,6 +524,15 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     if top5_list and len(tf.paragraphs) > 0:
         tf.paragraphs[-1].space_after = Pt(4)
 
+def _find_table_row_by_label(table, label):
+    target = label.strip().lower()
+    for r_i, row in enumerate(table.rows):
+        for c_i in range(min(2, len(row.cells))):
+            txt = (row.cells[c_i].text or "").strip().lower()
+            if txt == target or (target == "services" and txt == "service"):
+                return r_i
+    return None
+
 def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_rows, enduser_data, top5_map):
     code = store["code"]
     for shape in slide_dtl.shapes:
@@ -528,12 +548,18 @@ def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_row
         if shape.has_table:
             table = shape.table
             if len(table.columns) >= 10:
-                for r_idx, row_data in enumerate(combined_rows):
+                col_start = 2 if len(table.columns) >= 13 else 1
+                for idx, label in enumerate(ROW_LABELS_ORDER):
+                    if idx >= len(combined_rows):
+                        break
+                    r_target = _find_table_row_by_label(table, label)
+                    if r_target is None:
+                        continue
+                    row_data = combined_rows[idx]
                     for c_idx, val in enumerate(row_data):
-                        row_target = r_idx + 3
-                        col_target = c_idx + 2
-                        if row_target < len(table.rows) and col_target < len(table.columns):
-                            set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=11)
+                        c_target = col_start + c_idx
+                        if c_target < len(table.columns):
+                            set_cell_text_center(table.cell(r_target, c_target), str(val), font_size=10)
             else:
                 first_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[0].cells]) if len(table.rows) > 0 else ""
                 second_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[1].cells]) if len(table.rows) > 1 else ""
