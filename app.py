@@ -369,7 +369,6 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
                 div_26.append(v26)
                 div_gr.append(_safe_growth(v26, v25))
 
-            # Basket = IFERROR(SUM(FF, MS, DF, ELC, NF) / NOC, 0) * 1000
             b26 = sum(rd_div_agg.get((code, "2026", rd_key, d), 0.0) for d in b_codes)
             b25 = sum(rd_div_agg.get((code, "2025", rd_key, d), 0.0) for d in b_codes)
 
@@ -378,8 +377,8 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
             gr_noi = _safe_growth(noi26, noi25)
             gr_noc = _safe_growth(noc26, noc25)
 
-            basket26 = (b26 / noc26 * 1000.0) if noc26 != 0 else 0.0
-            basket25 = (b25 / noc25 * 1000.0) if noc25 != 0 else 0.0
+            basket26 = (b26 / noi26 * 1000.0) if noi26 != 0 else 0.0
+            basket25 = (b25 / noi25 * 1000.0) if noi25 != 0 else 0.0
             gr_basket = _safe_growth(basket26, basket25)
 
             num_cmp = [s26, cr, gap, gr_sales, *div_26, noi26, noc26, basket26]
@@ -686,7 +685,6 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                     date_col = 3 if len(table.columns) >= 14 else 1
                     data_col_start = date_col + 1
 
-                    # SMB: LW (base_row), TW (base_row + 1), Gap (base_row + 2)
                     for s_idx, lbl in enumerate(SMB_LABELS):
                         if s_idx >= len(smb_cmp_tw):
                             break
@@ -711,7 +709,6 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                                         font_size=9.5
                                     )
 
-                    # Retailer .. Total All: LW (base_row), TW (base_row + 1), Gap (base_row + 2)
                     for grp_idx, lbl in enumerate(SALES_LABELS):
                         if grp_idx >= len(sales_fmt_tw):
                             break
