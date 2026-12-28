@@ -268,8 +268,8 @@ def parse_sales_block(block):
     prof_rows.append([format_integer_value(sum_act), format_integer_value(sum_ly), format_cell_value(tot_gr), format_cell_value(tot_gap)])
     return fmt_26, num_26, fmt_gr, prof_rows
 
-def aggregate_rd_pnl_rcust(tw_bytes):
-    wb = openpyxl.load_workbook(io.BytesIO(tw_bytes), read_only=True, data_only=True)
+def aggregate_rd_pnl_rcust(file_bytes):
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
 
     rd_agg = {}
@@ -344,6 +344,7 @@ def aggregate_rd_pnl_rcust(tw_bytes):
 
 def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
     cache = {}
+    b_codes = ["FF", "MS", "DF", "ELC", "NF"]
     for code in store_codes:
         pnl_26 = pnl_agg.get(code, 0.0)
         rows_cmp_actual = []
@@ -368,7 +369,6 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
                 div_26.append(v26)
                 div_gr.append(_safe_growth(v26, v25))
 
-            b_codes = ["FF", "MS", "DF", "ELC", "NF"]
             b26 = sum(rd_div_agg.get((code, "2026", rd_key, d), 0.0) for d in b_codes)
             b25 = sum(rd_div_agg.get((code, "2025", rd_key, d), 0.0) for d in b_codes)
 
@@ -381,7 +381,8 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
             basket25 = (b25 / noc25 * 1000.0) if noc25 != 0 else 0.0
             gr_basket = _safe_growth(basket26, basket25)
 
-            rows_num.append([s26, cr, gap, gr_sales, *div_gr, gr_noi, gr_noc, gr_basket])
+            num_cmp = [s26, cr, gap, gr_sales, *div_26, noi26, noc26, basket26]
+            rows_num.append(num_cmp)
 
             rows_cmp_actual.append([
                 format_cell_value(s26, is_sales=True),
@@ -633,17 +634,20 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
 
         ppt_lw = index_ppt_sheet(lw_bytes)
         ppt_tw = index_ppt_sheet(tw_bytes)
+
+        progress.progress(25, text="Mengagregasi sheet RD, Pnl, RcustEx (LW & TW)...")
+        rd_lw, rd_div_lw, pnl_lw, rc_lw = aggregate_rd_pnl_rcust(lw_bytes)
         del lw_bytes
         gc.collect()
 
-        progress.progress(25, text="Mengagregasi sheet RD, Pnl, RcustEx...")
-        rd_agg, rd_div_agg, pnl_agg, rc_agg = aggregate_rd_pnl_rcust(tw_bytes)
+        rd_tw, rd_div_tw, pnl_tw, rc_tw = aggregate_rd_pnl_rcust(tw_bytes)
         del tw_bytes
         gc.collect()
 
         all_codes = [s["code"] for reg_stores in REGION_MAP.values() for s in reg_stores]
-        smb_cache = build_smb_cache(all_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg)
-        del rd_agg, rd_div_agg, pnl_agg, rc_agg
+        smb_cache_lw = build_smb_cache(all_codes, rd_lw, rd_div_lw, pnl_lw, rc_lw)
+        smb_cache_tw = build_smb_cache(all_codes, rd_tw, rd_div_tw, pnl_tw, rc_tw)
+        del rd_lw, rd_div_lw, pnl_lw, rc_lw, rd_tw, rd_div_tw, pnl_tw, rc_tw
         gc.collect()
 
         progress.progress(45, text="Mengagregasi Mentah End User & TOP 50...")
@@ -659,7 +663,8 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 return
             sales_fmt_lw, sales_num_lw, _, _ = parse_sales_block(ppt_lw[code])
             sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = parse_sales_block(ppt_tw[code])
-            smb_cmp_actual, smb_gr, _ = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
+            smb_cmp_lw, _, smb_num_lw = smb_cache_lw.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
+            smb_cmp_tw, smb_gr_tw, smb_num_tw = smb_cache_tw.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
             enduser_data = enduser_map.get(code)
 
             # --- SLIDE 3 ---
@@ -680,16 +685,30 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                     date_col = 3 if len(table.columns) >= 14 else 1
                     data_col_start = date_col + 1
 
-                    # SMB: Actual (Sales, C/R, Gap, G/R), Div Actual (FF, MS, DF, NF), Cust Actual (NOI, NOC, Basket)
+                    # SMB: LW (base_row), TW (base_row + 1), Gap (base_row + 2)
                     for s_idx, lbl in enumerate(SMB_LABELS):
-                        if s_idx >= len(smb_cmp_actual):
+                        if s_idx >= len(smb_cmp_tw):
                             break
                         base_row = grp_map.get(lbl, (s_idx * 3) + 2)
+                        if base_row < len(table.rows):
+                            set_cell_text_center(table.cell(base_row, date_col), str_date_lw, font_size=9.5)
+                            for c_idx, val in enumerate(smb_cmp_lw[s_idx]):
+                                if data_col_start + c_idx < len(table.columns):
+                                    set_cell_text_center(table.cell(base_row, data_col_start + c_idx), str(val), font_size=9.5)
                         if base_row + 1 < len(table.rows):
                             set_cell_text_center(table.cell(base_row + 1, date_col), str_date_tw, font_size=9.5)
-                            for c_idx, val in enumerate(smb_cmp_actual[s_idx]):
+                            for c_idx, val in enumerate(smb_cmp_tw[s_idx]):
                                 if data_col_start + c_idx < len(table.columns):
                                     set_cell_text_center(table.cell(base_row + 1, data_col_start + c_idx), str(val), font_size=9.5)
+                        if base_row + 2 < len(table.rows):
+                            for c_idx in range(11):
+                                gap_calc = smb_num_tw[s_idx][c_idx] - smb_num_lw[s_idx][c_idx]
+                                if data_col_start + c_idx < len(table.columns):
+                                    set_cell_text_center(
+                                        table.cell(base_row + 2, data_col_start + c_idx),
+                                        format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])),
+                                        font_size=9.5
+                                    )
 
                     # Retailer .. Total All: LW (base_row), TW (base_row + 1), Gap (base_row + 2)
                     for grp_idx, lbl in enumerate(SALES_LABELS):
@@ -724,7 +743,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
             # --- SLIDE 4 ---
             temp_prs_dtl = Presentation(io.BytesIO(template_bytes))
             slide_dtl = temp_prs_dtl.slides[3]
-            populate_detail_slide(slide_dtl, store, smb_gr, sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
+            populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
             new_slide_dtl = target_prs.slides.add_slide(blank_layout)
             for shape in slide_dtl.shapes:
                 new_slide_dtl.shapes._spTree.append(shape.element)
@@ -769,7 +788,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
         out = io.BytesIO()
         prs.save(out)
         st.session_state["last_ppt"] = {"name": filename, "bytes": out.getvalue()}
-        del prs, out, enduser_map, top5_map, smb_cache
+        del prs, out, enduser_map, top5_map, smb_cache_lw, smb_cache_tw
         gc.collect()
         progress.progress(100, text="Selesai!")
 
