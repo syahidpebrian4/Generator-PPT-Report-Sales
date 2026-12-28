@@ -369,6 +369,7 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
                 div_26.append(v26)
                 div_gr.append(_safe_growth(v26, v25))
 
+            # Basket = IFERROR(SUM(FF, MS, DF, ELC, NF) / NOC, 0) * 1000
             b26 = sum(rd_div_agg.get((code, "2026", rd_key, d), 0.0) for d in b_codes)
             b25 = sum(rd_div_agg.get((code, "2025", rd_key, d), 0.0) for d in b_codes)
 
