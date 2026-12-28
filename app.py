@@ -9,6 +9,8 @@ import gc
 import datetime
 import os
 
+FONT_NAME = "The Jamsil 3 Regular"
+
 st.set_page_config(page_title="Generator PPT Sales Report", layout="centered")
 
 if "last_ppt" not in st.session_state:
@@ -166,6 +168,36 @@ def format_integer_value(val):
     except Exception:
         return str(val).strip()
 
+def _apply_font(tf_or_cell, font_size=None, bold=None, align=None):
+    if hasattr(tf_or_cell, "vertical_anchor"):
+        tf_or_cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf = tf_or_cell.text_frame
+    else:
+        tf = tf_or_cell
+    for p in tf.paragraphs:
+        if align is not None:
+            p.alignment = align
+        p.font.name = FONT_NAME
+        if font_size is not None:
+            p.font.size = Pt(font_size)
+        if bold is not None:
+            p.font.bold = bold
+        for r in p.runs:
+            r.font.name = FONT_NAME
+            if font_size is not None:
+                r.font.size = Pt(font_size)
+            if bold is not None:
+                r.font.bold = bold
+
+def normalize_slide_fonts(slide):
+    for shape in slide.shapes:
+        if shape.has_text_frame:
+            _apply_font(shape.text_frame)
+        if shape.has_table:
+            for row in shape.table.rows:
+                for cell in row.cells:
+                    _apply_font(cell)
+
 def index_ppt_sheet(file_bytes):
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
@@ -315,7 +347,10 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
     cache = {}
     for code in store_codes:
         pnl_26 = pnl_agg.get(code, 0.0)
-        rows_26, rows_gr, rows_num = [], [], []
+        rows_cmp_actual = []  # Slide 3: Actual (Sales, C/R, Gap, G/R), Div Actual (FF, MS, DF, NF), Cust Actual (NOI, NOC, Basket)
+        rows_gr = []          # Slide 4: Sales, C/R, Gap, G/R, Div G/R (FF, MS, DF, NF), Cust G/R (NOI, NOC, Basket)
+        rows_num = []
+
         for label in ["Small", "Medium", "Big"]:
             rd_key = label.upper()
             rc_key = "SWK" if label == "Small" else label.upper()
@@ -326,10 +361,12 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
             gr_sales = _safe_growth(s26, s25)
             cr = (s26 / pnl_26 * 100.0) if pnl_26 != 0 else 0.0
 
+            div_26 = []
             div_gr = []
             for d in ["FF", "MS", "DF", "NF"]:
                 v26 = rd_div_agg.get((code, "2026", rd_key, d), 0.0)
                 v25 = rd_div_agg.get((code, "2025", rd_key, d), 0.0)
+                div_26.append(v26)
                 div_gr.append(_safe_growth(v26, v25))
 
             b_codes = ["FF", "MS", "DF", "ELC", "NF"]
@@ -345,9 +382,19 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
             basket25 = (b25 / noc25 * 1000.0) if noc25 != 0 else 0.0
             gr_basket = _safe_growth(basket26, basket25)
 
-            vals = [s26, cr, gap, gr_sales, *div_gr, gr_noi, gr_noc, gr_basket]
-            rows_num.append(vals)
-            rows_26.append([format_cell_value(v, is_sales=(i == 0)) for i, v in enumerate(vals)])
+            rows_num.append([s26, cr, gap, gr_sales, *div_gr, gr_noi, gr_noc, gr_basket])
+
+            rows_cmp_actual.append([
+                format_cell_value(s26, is_sales=True),
+                format_cell_value(cr),
+                format_cell_value(gap),
+                format_cell_value(gr_sales),
+                *[format_cell_value(v, is_sales=True) for v in div_26],
+                format_cell_value(noi26, is_sales=True),
+                format_cell_value(noc26, is_sales=True),
+                format_cell_value(basket26, is_sales=True),
+            ])
+
             rows_gr.append([
                 format_cell_value(s26, is_sales=True),
                 format_cell_value(cr),
@@ -358,7 +405,8 @@ def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
                 format_cell_value(gr_noc),
                 format_cell_value(gr_basket),
             ])
-        cache[code] = (rows_26, rows_gr, rows_num)
+
+        cache[code] = (rows_cmp_actual, rows_gr, rows_num)
     return cache
 
 def aggregate_enduser(enduser_file):
@@ -436,47 +484,23 @@ def index_top5(top5_file):
     wb.close()
     return grouped
 
-def set_cell_text_center(cell, text, font_size=9.5):
+def set_cell_text_center(cell, text, font_size=9.5, bold=False):
     cell.text = str(text)
-    cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-    for p in cell.text_frame.paragraphs:
-        p.alignment = PP_ALIGN.CENTER
-        p.font.size = Pt(font_size)
-        for r in p.runs:
-            r.font.size = Pt(font_size)
+    _apply_font(cell, font_size=font_size, bold=bold, align=PP_ALIGN.CENTER)
 
 def set_header_text_formatted(shape, text_content, font_size=12):
     shape.text_frame.text = text_content
-    for p in shape.text_frame.paragraphs:
-        p.font.size = Pt(font_size)
-        p.font.bold = True
-        for r in p.runs:
-            r.font.size = Pt(font_size)
-            r.font.bold = True
+    _apply_font(shape.text_frame, font_size=font_size, bold=True)
 
 def set_store_name_text(shape, store_name):
     tf = shape.text_frame
     tf.text = f"■ Store {store_name}"
-    for p in tf.paragraphs:
-        p.font.name = "Aptos"
-        p.font.size = Pt(18)
-        p.font.bold = True
-        for r in p.runs:
-            r.font.name = "Aptos"
-            r.font.size = Pt(18)
-            r.font.bold = True
+    _apply_font(tf, font_size=18, bold=True)
 
 def set_region_slide_title(shape, text_content):
     tf = shape.text_frame
     tf.text = text_content
-    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
-    for p in tf.paragraphs:
-        p.alignment = PP_ALIGN.CENTER
-        p.font.size = Pt(36)
-        p.font.bold = True
-        for r in p.runs:
-            r.font.size = Pt(36)
-            r.font.bold = True
+    _apply_font(tf, font_size=36, bold=True, align=PP_ALIGN.CENTER)
 
 def update_cover_date(prs, date_str):
     for shape in prs.slides[0].shapes:
@@ -484,11 +508,8 @@ def update_cover_date(prs, date_str):
             text = shape.text_frame.text.strip()
             if any(m in text for m in ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December", "202"]) or text.isdigit():
                 shape.text_frame.text = date_str
-                for p in shape.text_frame.paragraphs:
-                    p.alignment = PP_ALIGN.CENTER
-                    p.font.size = Pt(20)
-                    for r in p.runs:
-                        r.font.size = Pt(20)
+                _apply_font(shape.text_frame, font_size=20, align=PP_ALIGN.CENTER)
+    normalize_slide_fonts(prs.slides[0])
 
 def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     p_head = tf.paragraphs[0] if (len(tf.paragraphs) > 0 and len(tf.paragraphs[0].text.strip()) == 0) else tf.add_paragraph()
@@ -496,6 +517,7 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     p_head.line_spacing = 0.95
     p_head.space_before = Pt(1)
     p_head.space_after = Pt(0.5)
+    p_head.font.name = FONT_NAME
     p_head.font.size = Pt(8.5)
     p_head.font.bold = True
     p_head.font.color.rgb = RGBColor(0, 0, 0)
@@ -505,6 +527,7 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
         p_item.line_spacing = 0.95
         p_item.space_before = Pt(0)
         p_item.space_after = Pt(0.5)
+        p_item.font.name = FONT_NAME
         p_item.font.size = Pt(8.5)
         p_item.font.bold = False
         p_item.font.color.rgb = RGBColor(0, 0, 0)
@@ -594,6 +617,8 @@ def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_row
                 tf.clear()
                 add_analysis_block(tf, "Sales", sales_fmt_gr_tw[4][2], sales_fmt_gr_tw[4][3], top5_map.get((code, "50"), []))
 
+    normalize_slide_fonts(slide_dtl)
+
 if st.button("Generate File PPT", type="primary", use_container_width=True):
     if not excel_file_sales_lw or not excel_file_sales_tw or not excel_file_enduser or not excel_file_top5:
         st.error("Harap upload KEEMPAT file Excel terlebih dahulu!")
@@ -635,10 +660,10 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 return
             sales_fmt_lw, sales_num_lw, _, _ = parse_sales_block(ppt_lw[code])
             sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = parse_sales_block(ppt_tw[code])
-            smb_26, smb_gr, smb_num = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
+            smb_cmp_actual, smb_gr, _ = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
             enduser_data = enduser_map.get(code)
 
-            # --- SLIDE 3: Sts Date di kolom ke-4 (index 3), data mulai kolom ke-5 (index 4) ---
+            # --- SLIDE 3 ---
             temp_prs_cmp = Presentation(io.BytesIO(template_bytes))
             slide_cmp = temp_prs_cmp.slides[2]
             for shape in slide_cmp.shapes:
@@ -656,14 +681,14 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                     date_col = 3 if len(table.columns) >= 14 else 1
                     data_col_start = date_col + 1
 
-                    # SMB: isi baris TW (base_row + 1) saja, biarkan Gap kosong
+                    # SMB: Actual (Sales, C/R, Gap, G/R), Div Actual (FF, MS, DF, NF), Cust Actual (NOI, NOC, Basket)
                     for s_idx, lbl in enumerate(SMB_LABELS):
-                        if s_idx >= len(smb_26):
+                        if s_idx >= len(smb_cmp_actual):
                             break
                         base_row = grp_map.get(lbl, (s_idx * 3) + 2)
                         if base_row + 1 < len(table.rows):
                             set_cell_text_center(table.cell(base_row + 1, date_col), str_date_tw, font_size=9.5)
-                            for c_idx, val in enumerate(smb_26[s_idx]):
+                            for c_idx, val in enumerate(smb_cmp_actual[s_idx]):
                                 if data_col_start + c_idx < len(table.columns):
                                     set_cell_text_center(table.cell(base_row + 1, data_col_start + c_idx), str(val), font_size=9.5)
 
@@ -692,6 +717,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                                         font_size=9.5
                                     )
 
+            normalize_slide_fonts(slide_cmp)
             new_slide_cmp = target_prs.slides.add_slide(blank_layout)
             for shape in slide_cmp.shapes:
                 new_slide_cmp.shapes._spTree.append(shape.element)
@@ -714,6 +740,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 for shape in slide_reg.shapes:
                     if shape.has_text_frame and "Region" in shape.text:
                         set_region_slide_title(shape, reg)
+                normalize_slide_fonts(slide_reg)
                 new_slide_reg = prs.slides.add_slide(blank_layout)
                 for shape in slide_reg.shapes:
                     new_slide_reg.shapes._spTree.append(shape.element)
@@ -731,6 +758,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 for shape in prs.slides[1].shapes:
                     if shape.has_text_frame and "Region" in shape.text:
                         set_region_slide_title(shape, target_choice)
+                normalize_slide_fonts(prs.slides[1])
             for store in REGION_MAP[target_choice]:
                 append_store_slides(prs, store)
             for _ in range(2):
