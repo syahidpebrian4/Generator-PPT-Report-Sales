@@ -114,18 +114,8 @@ for div_name, cat_list in {
 
 DIV_ORDER = ["Fresh Food", "Meal Solution", "Dry Food", "Non Food Int"]
 
-ROW_LABELS_ORDER = [
-    "small",
-    "medium",
-    "big",
-    "retailer",
-    "horeka",
-    "services",
-    "professional",
-    "end user",
-    "trader",
-    "total all",
-]
+SMB_LABELS = ["small", "medium", "big"]
+SALES_LABELS = ["retailer", "horeka", "services", "professional", "end user", "trader", "total all"]
 
 def _to_float(val):
     if val is None or str(val).strip() == "":
@@ -178,7 +168,6 @@ def format_integer_value(val):
         return str(val).strip()
 
 def index_ppt_sheet(file_bytes):
-    """Baca sheet PPT sekali menggunakan read_only=True -> dict[store_code] = list 7 rows."""
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
     sheet_name = sheet_lookup.get("ppt", wb.sheetnames[0])
@@ -250,7 +239,6 @@ def parse_sales_block(block):
     return fmt_26, num_26, fmt_gr, prof_rows
 
 def aggregate_rd_pnl_rcust(tw_bytes):
-    """Agregasi RD, Pnl, RcustEx ke dict kecil lalu tutup workbook."""
     wb = openpyxl.load_workbook(io.BytesIO(tw_bytes), read_only=True, data_only=True)
     sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
 
@@ -449,7 +437,7 @@ def index_top5(top5_file):
     wb.close()
     return grouped
 
-def set_cell_text_center(cell, text, font_size=10):
+def set_cell_text_center(cell, text, font_size=9.5):
     cell.text = str(text)
     cell.vertical_anchor = MSO_ANCHOR.MIDDLE
     for p in cell.text_frame.paragraphs:
@@ -506,32 +494,36 @@ def update_cover_date(prs, date_str):
 def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     p_head = tf.paragraphs[0] if (len(tf.paragraphs) > 0 and len(tf.paragraphs[0].text.strip()) == 0) else tf.add_paragraph()
     p_head.text = f"• {header_title} {gap_val} Mio vs LY, G/R {gr_val}%"
-    p_head.line_spacing = 1.0
-    p_head.space_before = Pt(2)
-    p_head.space_after = Pt(1)
-    p_head.font.size = Pt(10)
+    p_head.line_spacing = 0.95
+    p_head.space_before = Pt(1)
+    p_head.space_after = Pt(0.5)
+    p_head.font.size = Pt(8.5)
     p_head.font.bold = True
     p_head.font.color.rgb = RGBColor(0, 0, 0)
     for item in top5_list:
         p_item = tf.add_paragraph()
         p_item.text = item
-        p_item.line_spacing = 1.0
+        p_item.line_spacing = 0.95
         p_item.space_before = Pt(0)
-        p_item.space_after = Pt(1)
-        p_item.font.size = Pt(10)
+        p_item.space_after = Pt(0.5)
+        p_item.font.size = Pt(8.5)
         p_item.font.bold = False
         p_item.font.color.rgb = RGBColor(0, 0, 0)
     if top5_list and len(tf.paragraphs) > 0:
-        tf.paragraphs[-1].space_after = Pt(4)
+        tf.paragraphs[-1].space_after = Pt(2)
 
-def _find_table_row_by_label(table, label):
-    target = label.strip().lower()
+def _build_label_row_map(table):
+    mapping = {}
     for r_i, row in enumerate(table.rows):
-        for c_i in range(min(2, len(row.cells))):
+        for c_i in range(min(3, len(row.cells))):
             txt = (row.cells[c_i].text or "").strip().lower()
-            if txt == target or (target == "services" and txt == "service"):
-                return r_i
-    return None
+            if not txt:
+                continue
+            if txt == "service":
+                txt = "services"
+            if txt in (SMB_LABELS + SALES_LABELS) and txt not in mapping:
+                mapping[txt] = r_i
+    return mapping
 
 def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_rows, enduser_data, top5_map):
     code = store["code"]
@@ -543,23 +535,33 @@ def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_row
             elif "Performance by Customer" in text_content or "MTD" in text_content:
                 set_header_text_formatted(shape, f"■ {str_mtd_header}", font_size=12)
 
-    combined_rows = smb_gr_tw + sales_fmt_gr_tw
     for shape in slide_dtl.shapes:
         if shape.has_table:
             table = shape.table
             if len(table.columns) >= 10:
-                col_start = 2 if len(table.columns) >= 13 else 1
-                for idx, label in enumerate(ROW_LABELS_ORDER):
-                    if idx >= len(combined_rows):
+                row_map = _build_label_row_map(table)
+                # Kolom ke-4 (index 3) untuk tabel 14 kolom, atau index 2 jika 13 kolom
+                col_start = 3 if len(table.columns) >= 14 else 2
+
+                for idx, lbl in enumerate(SMB_LABELS):
+                    if idx >= len(smb_gr_tw):
                         break
-                    r_target = _find_table_row_by_label(table, label)
-                    if r_target is None:
-                        continue
-                    row_data = combined_rows[idx]
-                    for c_idx, val in enumerate(row_data):
-                        c_target = col_start + c_idx
-                        if c_target < len(table.columns):
-                            set_cell_text_center(table.cell(r_target, c_target), str(val), font_size=10)
+                    r_target = row_map.get(lbl, idx + 2)
+                    if r_target < len(table.rows):
+                        for c_idx, val in enumerate(smb_gr_tw[idx]):
+                            c_target = col_start + c_idx
+                            if c_target < len(table.columns):
+                                set_cell_text_center(table.cell(r_target, c_target), str(val), font_size=9.5)
+
+                for idx, lbl in enumerate(SALES_LABELS):
+                    if idx >= len(sales_fmt_gr_tw):
+                        break
+                    r_target = row_map.get(lbl, idx + 5)
+                    if r_target < len(table.rows):
+                        for c_idx, val in enumerate(sales_fmt_gr_tw[idx]):
+                            c_target = col_start + c_idx
+                            if c_target < len(table.columns):
+                                set_cell_text_center(table.cell(r_target, c_target), str(val), font_size=9.5)
             else:
                 first_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[0].cells]) if len(table.rows) > 0 else ""
                 second_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[1].cells]) if len(table.rows) > 1 else ""
@@ -651,17 +653,17 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                     for grp_idx in range(min(len(combined_tw), 10)):
                         base_row = (grp_idx * 3) + 2
                         if base_row < len(table.rows):
-                            set_cell_text_center(table.cell(base_row, 2), str_date_lw, font_size=11)
+                            set_cell_text_center(table.cell(base_row, 2), str_date_lw, font_size=10)
                             for c_idx, val in enumerate(combined_lw[grp_idx]):
-                                set_cell_text_center(table.cell(base_row, c_idx + 3), str(val), font_size=11)
+                                set_cell_text_center(table.cell(base_row, c_idx + 3), str(val), font_size=10)
                         if base_row + 1 < len(table.rows):
-                            set_cell_text_center(table.cell(base_row + 1, 2), str_date_tw, font_size=11)
+                            set_cell_text_center(table.cell(base_row + 1, 2), str_date_tw, font_size=10)
                             for c_idx, val in enumerate(combined_tw[grp_idx]):
-                                set_cell_text_center(table.cell(base_row + 1, c_idx + 3), str(val), font_size=11)
+                                set_cell_text_center(table.cell(base_row + 1, c_idx + 3), str(val), font_size=10)
                         if base_row + 2 < len(table.rows):
                             for c_idx in range(11):
                                 gap_calc = combined_num_tw[grp_idx][c_idx] - combined_num_lw[grp_idx][c_idx]
-                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=11)
+                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=10)
 
             new_slide_cmp = target_prs.slides.add_slide(blank_layout)
             for shape in slide_cmp.shapes:
