@@ -6,13 +6,14 @@ from pptx.util import Pt
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.dml.color import RGBColor
 import io
+import gc
 import datetime
 import os
 
 st.set_page_config(page_title="Generator PPT Sales Report", layout="centered")
 
-if "generated_ppts" not in st.session_state:
-    st.session_state["generated_ppts"] = {}
+if "last_ppt" not in st.session_state:
+    st.session_state["last_ppt"] = None
 
 st.markdown("""
     <style>
@@ -66,6 +67,10 @@ with col_up3:
 with col_up4:
     excel_file_top5 = st.file_uploader("TOP 50 GAP By Prod (.xlsx)", type=["xlsx", "xls"])
 
+target_choice = st.selectbox(
+    "Target Output (generate per region menghemat RAM di Streamlit Cloud)",
+    ["Region 1", "Region 2", "Region 3", "ALL Region (Gabungan)"]
+)
 st.markdown('</div>', unsafe_allow_html=True)
 
 TEMPLATE_PPT_PATH = "TEMPLATE.pptx"
@@ -97,12 +102,40 @@ REGION_MAP = {
     ]
 }
 
-CAT_MAPPING = {
+CAT_TO_DIV = {}
+for div_name, cat_list in {
     "Fresh Food": ["31", "32", "33", "34", "35"],
     "Meal Solution": ["80", "82"],
     "Dry Food": ["17", "21", "11", "26", "27", "14", "19"],
     "Non Food Int": ["86", "87", "88", "76", "77", "64", "68", "51", "57", "58", "85", "13", "62", "71", "60", "61", "63", "67"]
-}
+}.items():
+    for c in cat_list:
+        CAT_TO_DIV[c.zfill(2)] = div_name
+
+DIV_ORDER = ["Fresh Food", "Meal Solution", "Dry Food", "Non Food Int"]
+
+def _to_float(val):
+    if val is None or str(val).strip() == "":
+        return 0.0
+    if isinstance(val, (int, float)):
+        return float(val)
+    try:
+        return float(str(val).replace(",", "").replace("▲", "-").strip())
+    except Exception:
+        return 0.0
+
+def _norm_code(val):
+    s = str(val or "").strip().replace(".0", "")
+    return s.zfill(5) if s.isdigit() else s
+
+def _norm_month(val):
+    s = str(val or "").strip().replace(".0", "")
+    return s.zfill(2) if s.isdigit() else s
+
+def _safe_growth(val_2026, val_2025):
+    if val_2025 == 0:
+        return 0.0
+    return (val_2026 / val_2025) * 100.0 - 100.0
 
 def format_cell_value(val, is_sales=False):
     if val is None or str(val).strip() == "":
@@ -131,192 +164,65 @@ def format_integer_value(val):
     except Exception:
         return str(val).strip()
 
-def _to_float(val):
-    if val is None or str(val).strip() == "":
-        return 0.0
-    try:
-        return float(str(val).replace(",", "").replace("▲", "-").strip())
-    except Exception:
-        return 0.0
+def index_ppt_sheet(file_bytes):
+    """Baca sheet PPT sekali menggunakan read_only=True -> dict[store_code] = list 7 rows."""
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
+    sheet_name = sheet_lookup.get("ppt", wb.sheetnames[0])
+    ws = wb[sheet_name]
 
-def _norm_code(val):
-    s = str(val or "").strip().replace(".0", "")
-    return s.zfill(5) if s.isdigit() else s
+    rows = list(ws.iter_rows(values_only=True))
+    wb.close()
 
-def _norm_month(val):
-    s = str(val or "").strip().replace(".0", "")
-    return s.zfill(2) if s.isdigit() else s
+    all_codes = {s["code"] for reg_stores in REGION_MAP.values() for s in reg_stores}
+    code_to_num = {c: str(int(c)) for c in all_codes}
+    result = {}
 
-def _safe_growth(val_2026, val_2025):
-    if val_2025 == 0:
-        return 0.0
-    return (val_2026 / val_2025) * 100.0 - 100.0
-
-@st.cache_data(show_spinner=False)
-def load_df_sheet(file_bytes, sheet_name):
-    if not file_bytes:
-        return None
-    try:
-        return pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name)
-    except Exception:
-        return None
-
-def get_rd_pnl_rcust_dfs(tw_bytes, extra_bytes, tw_sheetnames):
-    dfs = {"RD": None, "Pnl": None, "RcustEx": None}
-    sheet_lookup = {s.strip().lower(): s for s in (tw_sheetnames or [])}
-    for name in dfs.keys():
-        if extra_bytes:
-            df = load_df_sheet(extra_bytes, name)
-            if df is not None:
-                dfs[name] = df
-                continue
-        actual_name = sheet_lookup.get(name.lower())
-        if tw_bytes and actual_name:
-            dfs[name] = load_df_sheet(tw_bytes, actual_name)
-    return dfs
-
-def calc_smb_rows(store_code, dfs):
-    code_5 = _norm_code(store_code)
-    df_rd = dfs.get("RD")
-    df_pnl = dfs.get("Pnl")
-    df_rcust = dfs.get("RcustEx")
-
-    pnl_total_2026 = 0.0
-    if isinstance(df_pnl, pd.DataFrame) and len(df_pnl.columns) >= 10:
-        p_store = df_pnl.iloc[:, 0].apply(_norm_code)
-        p_val = df_pnl.iloc[:, 5].apply(_to_float)
-        p_yr = df_pnl.iloc[:, 7].astype(str).str.strip()
-        p_per = df_pnl.iloc[:, 9].astype(str).str.strip().str.lower()
-        pnl_total_2026 = p_val[(p_store == code_5) & (p_yr == "2026") & (p_per == "mtd")].sum() / 1_000_000.0
-
-    rd_ready = isinstance(df_rd, pd.DataFrame) and len(df_rd.columns) >= 9
-    if rd_ready:
-        r_yr = df_rd.iloc[:, 0].astype(str).str.strip()
-        r_mo = df_rd.iloc[:, 1].apply(_norm_month)
-        r_store = df_rd.iloc[:, 2].apply(_norm_code)
-        r_grp = df_rd.iloc[:, 5].astype(str).str.strip().str.upper()
-        r_net = df_rd.iloc[:, 6].apply(_to_float)
-        r_rema = df_rd.iloc[:, 8].astype(str).str.strip().str.upper()
-
-    rc_ready = isinstance(df_rcust, pd.DataFrame) and len(df_rcust.columns) >= 12
-    if rc_ready:
-        c_yr = df_rcust.iloc[:, 0].astype(str).str.strip()
-        c_store = df_rcust.iloc[:, 2].apply(_norm_code)
-        c_grp = df_rcust.iloc[:, 5].astype(str).str.strip().str.upper()
-        c_noi = df_rcust.iloc[:, 9].apply(_to_float)
-        c_noc = df_rcust.iloc[:, 10].apply(_to_float)
-        c_rem = df_rcust.iloc[:, 11].astype(str).str.strip().str.upper()
-
-    rows_2026 = []
-    rows_gr = []
-    rows_num = []
-
-    for label in ["Small", "Medium", "Big"]:
-        rd_key = label.upper()
-        rc_key = "SWK" if label == "Small" else label.upper()
-
-        if rd_ready:
-            base_26 = (r_yr == "2026") & (r_mo == "12") & (r_store == code_5) & (r_grp == rd_key)
-            base_25 = (r_yr == "2025") & (r_mo == "12") & (r_store == code_5) & (r_grp == rd_key)
-
-            sales_26 = r_net[base_26].sum() / 1_000_000.0
-            sales_25 = r_net[base_25].sum() / 1_000_000.0
-            gap_val = sales_26 - sales_25  # Ubah ke (sales_25 - sales_26) jika ingin persis rumus Gap di prompt
-            gr_sales = _safe_growth(sales_26, sales_25)
-
-            div_gr = []
-            for div_code in ["FF", "MS", "DF", "NF"]:
-                v26 = r_net[base_26 & (r_rema == div_code)].sum() / 1_000_000.0
-                v25 = r_net[base_25 & (r_rema == div_code)].sum() / 1_000_000.0
-                div_gr.append(_safe_growth(v26, v25))
-
-            basket_codes = ["FF", "MS", "DF", "ELC", "NF"]
-            b_net_26 = r_net[base_26 & (r_rema.isin(basket_codes))].sum() / 1_000_000.0
-            b_net_25 = r_net[base_25 & (r_rema.isin(basket_codes))].sum() / 1_000_000.0
-        else:
-            sales_26 = sales_25 = gap_val = gr_sales = 0.0
-            div_gr = [0.0, 0.0, 0.0, 0.0]
-            b_net_26 = b_net_25 = 0.0
-
-        cr_val = (sales_26 / pnl_total_2026 * 100.0) if pnl_total_2026 != 0 else 0.0
-
-        if rc_ready:
-            rc_26 = (c_yr == "2026") & (c_store == code_5) & (c_rem == "MTD") & (c_grp == rc_key)
-            rc_25 = (c_yr == "2025") & (c_store == code_5) & (c_rem == "MTD") & (c_grp == rc_key)
-
-            noi_26 = c_noi[rc_26].sum()
-            noi_25 = c_noi[rc_25].sum()
-            noc_26 = c_noc[rc_26].sum()
-            noc_25 = c_noc[rc_25].sum()
-
-            gr_noi = _safe_growth(noi_26, noi_25)
-            gr_noc = _safe_growth(noc_26, noc_25)
-
-            basket_26 = (b_net_26 / noc_26 * 1000.0) if noc_26 != 0 else 0.0
-            basket_25 = (b_net_25 / noc_25 * 1000.0) if noc_25 != 0 else 0.0
-            gr_basket = _safe_growth(basket_26, basket_25)
-        else:
-            gr_noi = gr_noc = gr_basket = 0.0
-
-        row_vals = [sales_26, cr_val, gap_val, gr_sales, *div_gr, gr_noi, gr_noc, gr_basket]
-        rows_num.append(row_vals)
-        rows_2026.append([format_cell_value(v, is_sales=(i == 0)) for i, v in enumerate(row_vals)])
-        rows_gr.append([
-            format_cell_value(sales_26, is_sales=True),
-            format_cell_value(cr_val),
-            format_cell_value(gap_val),
-            format_cell_value(gr_sales),
-            *[format_cell_value(x) for x in div_gr],
-            format_cell_value(gr_noi),
-            format_cell_value(gr_noc),
-            format_cell_value(gr_basket),
-        ])
-
-    return rows_2026, rows_gr, rows_num
-
-def extract_store_sales_raw(ws, store_code):
-    clean_target = str(int(store_code))
-    found_row = -1
-    for row_idx in range(1, ws.max_row + 1):
-        cell_val = str(ws.cell(row=row_idx, column=2).value or "")
-        if clean_target in cell_val:
-            found_row = row_idx
-            break
-    if found_row == -1:
-        for row_idx in range(1, ws.max_row + 1):
-            row_str = " ".join([str(ws.cell(row=row_idx, column=c).value or "") for c in range(1, 10)])
-            if clean_target in row_str:
-                found_row = row_idx
+    i = 0
+    n = len(rows)
+    while i < n:
+        row = rows[i]
+        b_val = str(row[1] if len(row) > 1 and row[1] is not None else "")
+        matched_code = None
+        for code, num_str in code_to_num.items():
+            if num_str in b_val:
+                matched_code = code
                 break
-    if found_row == -1:
-        return None, None, None, None
+        if matched_code and i + 10 < n:
+            block = rows[i + 4 : i + 11]
+            if len(block) == 7:
+                result[matched_code] = block
+                i += 11
+                continue
+        i += 1
+    return result
 
-    start_row = found_row + 4
-    cols_2026 = [4, 5, 6, 7, 9, 12, 15, 21, 24, 27, 30]
-    cols_gr = [4, 5, 6, 7, 10, 13, 16, 22, 25, 28, 31]
+def parse_sales_block(block):
+    cols_2026 = [3, 4, 5, 6, 8, 11, 14, 20, 23, 26, 29]  # 0-based
+    cols_gr = [3, 4, 5, 6, 9, 12, 15, 21, 24, 27, 30]
 
-    formatted_2026, numeric_2026, formatted_gr = [], [], []
-    for r in range(7):
-        curr_row = start_row + r
+    fmt_26, num_26, fmt_gr = [], [], []
+    for r in block:
+        r_vals = list(r) if r else []
         row_fmt_26, row_num_26, row_fmt_gr = [], [], []
         for idx, c in enumerate(cols_2026):
-            val = ws.cell(row=curr_row, column=c).value
+            val = r_vals[c] if c < len(r_vals) else None
             row_fmt_26.append(format_cell_value(val, is_sales=(idx in [0, 4, 5, 6, 7, 8, 9, 10])))
             row_num_26.append(_to_float(val))
         for idx, c in enumerate(cols_gr):
-            val_gr = ws.cell(row=curr_row, column=c).value
+            val_gr = r_vals[c] if c < len(r_vals) else None
             row_fmt_gr.append(format_cell_value(val_gr, is_sales=(idx == 0)))
-        formatted_2026.append(row_fmt_26)
-        numeric_2026.append(row_num_26)
-        formatted_gr.append(row_fmt_gr)
+        fmt_26.append(row_fmt_26)
+        num_26.append(row_num_26)
+        fmt_gr.append(row_fmt_gr)
 
-    row_prof = start_row + 3
-    prof_div_cols = [(9, 8, 10), (12, 11, 13), (15, 14, 16), (21, 20, 22)]
+    prof_row = list(block[3]) if len(block) > 3 and block[3] else []
+    prof_div_cols = [(8, 7, 9), (11, 10, 12), (14, 13, 15), (20, 19, 21)]
     prof_rows, sum_act, sum_ly = [], 0.0, 0.0
-    for col_act, col_ly, col_gr in prof_div_cols:
-        act_num = _to_float(ws.cell(row=row_prof, column=col_act).value)
-        ly_num = _to_float(ws.cell(row=row_prof, column=col_ly).value)
-        gr_val = ws.cell(row=row_prof, column=col_gr).value
+    for ca, cl, cg in prof_div_cols:
+        act_num = _to_float(prof_row[ca] if ca < len(prof_row) else 0)
+        ly_num = _to_float(prof_row[cl] if cl < len(prof_row) else 0)
+        gr_val = prof_row[cg] if cg < len(prof_row) else None
         sum_act += act_num
         sum_ly += ly_num
         prof_rows.append([
@@ -326,60 +232,213 @@ def extract_store_sales_raw(ws, store_code):
             format_cell_value(act_num - ly_num)
         ])
     tot_gap = sum_act - sum_ly
-    tot_gr = ((sum_act - sum_ly) / sum_ly * 100) if sum_ly != 0 else 0.0
+    tot_gr = ((sum_act - sum_ly) / sum_ly * 100.0) if sum_ly != 0 else 0.0
     prof_rows.append([format_integer_value(sum_act), format_integer_value(sum_ly), format_cell_value(tot_gr), format_cell_value(tot_gap)])
-    return formatted_2026, numeric_2026, formatted_gr, prof_rows
+    return fmt_26, num_26, fmt_gr, prof_rows
 
-def extract_store_data_rowdata(df_raw, store_code):
-    clean_code_5 = str(store_code).zfill(5)
-    clean_code_num = str(int(store_code))
-    col_a = df_raw.iloc[:, 0].astype(str).str.strip().str.replace(".0", "", regex=False).str.zfill(5)
-    col_b = df_raw.iloc[:, 1].astype(str).str.strip().str.split(".").str[0].str.zfill(2)
-    col_aw = pd.to_numeric(df_raw.iloc[:, 48], errors="coerce").fillna(0)
-    col_ax = pd.to_numeric(df_raw.iloc[:, 49], errors="coerce").fillna(0)
-    store_mask = (col_a == clean_code_5) | (col_a == clean_code_num.zfill(5)) | (col_a == str(int(store_code)))
-    if not store_mask.any():
-        return None
-    enduser_rows, total_act, total_ly = [], 0, 0
-    for _, cat_list in CAT_MAPPING.items():
-        full_mask = store_mask & (col_b.isin([c.zfill(2) for c in cat_list]))
-        act_val = col_aw[full_mask].sum() / 1_000_000.0
-        ly_val = col_ax[full_mask].sum() / 1_000_000.0
-        gr_val = ((act_val - ly_val) / ly_val * 100) if ly_val != 0 else 0
-        total_act += act_val
-        total_ly += ly_val
-        enduser_rows.append([format_integer_value(act_val), format_integer_value(ly_val), format_cell_value(gr_val), format_cell_value(act_val - ly_val)])
-    total_gr = ((total_act - total_ly) / total_ly * 100) if total_ly != 0 else 0
-    enduser_rows.append([format_integer_value(total_act), format_integer_value(total_ly), format_cell_value(total_gr), format_cell_value(total_act - total_ly)])
-    return enduser_rows
+def aggregate_rd_pnl_rcust(tw_bytes):
+    """Agregasi RD, Pnl, RcustEx ke dict kecil lalu buang DataFrame."""
+    wb = openpyxl.load_workbook(io.BytesIO(tw_bytes), read_only=True, data_only=True)
+    sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
 
-def get_top5_products_str(df_top5, store_code, cust_grp_code):
-    if df_top5 is None:
-        return []
-    clean_code_5 = str(store_code).zfill(5)
-    clean_code_num = str(int(store_code))
-    cust_code_str = str(cust_grp_code).strip()
-    col_str = df_top5.iloc[:, 0].astype(str).str.strip().str.replace(".0", "", regex=False).str.zfill(5)
-    col_grp = df_top5.iloc[:, 6].astype(str).str.strip().str.split(".").str[0]
-    df_filtered = df_top5[((col_str == clean_code_5) | (col_str == clean_code_num.zfill(5)) | (col_str == str(int(store_code)))) & (col_grp == cust_code_str)].copy()
-    if df_filtered.empty:
-        return []
-    top_items = []
-    for p_name, g_val in zip(df_filtered.iloc[:, 2].astype(str).values[:5], df_filtered.iloc[:, 16].values[:5]):
-        p_clean = p_name.strip()
-        if g_val is None or str(g_val).strip() == "":
-            top_items.append(p_clean)
+    rd_agg = {}      # (store, yr, grp) -> net_mio
+    rd_div_agg = {}  # (store, yr, grp, rema) -> net_mio
+    pnl_agg = {}     # store -> total_2026_mio
+    rc_agg = {}      # (store, yr, grp) -> [noi, noc]
+
+    if "rd" in sheet_lookup:
+        ws = wb[sheet_lookup["rd"]]
+        first = True
+        for row in ws.iter_rows(values_only=True):
+            if first:
+                first = False
+                continue
+            if not row or len(row) < 7:
+                continue
+            yr = str(row[0] or "").strip()
+            mo = _norm_month(row[1])
+            if yr not in ("2025", "2026") or mo != "12":
+                continue
+            store = _norm_code(row[2])
+            grp = str(row[5] or "").strip().upper()
+            net = _to_float(row[6]) / 1_000_000.0
+            rema = str(row[8] if len(row) > 8 else "").strip().upper()
+
+            k = (store, yr, grp)
+            rd_agg[k] = rd_agg.get(k, 0.0) + net
+            if rema:
+                kd = (store, yr, grp, rema)
+                rd_div_agg[kd] = rd_div_agg.get(kd, 0.0) + net
+
+    if "pnl" in sheet_lookup:
+        ws = wb[sheet_lookup["pnl"]]
+        first = True
+        for row in ws.iter_rows(values_only=True):
+            if first:
+                first = False
+                continue
+            if not row or len(row) < 10:
+                continue
+            yr = str(row[7] or "").strip()
+            per = str(row[9] or "").strip().lower()
+            if yr == "2026" and per == "mtd":
+                store = _norm_code(row[0])
+                pnl_agg[store] = pnl_agg.get(store, 0.0) + _to_float(row[5]) / 1_000_000.0
+
+    if "rcustex" in sheet_lookup:
+        ws = wb[sheet_lookup["rcustex"]]
+        first = True
+        for row in ws.iter_rows(values_only=True):
+            if first:
+                first = False
+                continue
+            if not row or len(row) < 12:
+                continue
+            yr = str(row[0] or "").strip()
+            rem = str(row[11] or "").strip().upper()
+            if yr not in ("2025", "2026") or rem != "MTD":
+                continue
+            store = _norm_code(row[2])
+            grp = str(row[5] or "").strip().upper()
+            noi = _to_float(row[9])
+            noc = _to_float(row[10])
+            k = (store, yr, grp)
+            cur = rc_agg.get(k, [0.0, 0.0])
+            cur[0] += noi
+            cur[1] += noc
+            rc_agg[k] = cur
+
+    wb.close()
+    return rd_agg, rd_div_agg, pnl_agg, rc_agg
+
+def build_smb_cache(store_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg):
+    cache = {}
+    for code in store_codes:
+        pnl_26 = pnl_agg.get(code, 0.0)
+        rows_26, rows_gr, rows_num = [], [], []
+        for label in ["Small", "Medium", "Big"]:
+            rd_key = label.upper()
+            rc_key = "SWK" if label == "Small" else label.upper()
+
+            s26 = rd_agg.get((code, "2026", rd_key), 0.0)
+            s25 = rd_agg.get((code, "2025", rd_key), 0.0)
+            gap = s26 - s25
+            gr_sales = _safe_growth(s26, s25)
+            cr = (s26 / pnl_26 * 100.0) if pnl_26 != 0 else 0.0
+
+            div_gr = []
+            for d in ["FF", "MS", "DF", "NF"]:
+                v26 = rd_div_agg.get((code, "2026", rd_key, d), 0.0)
+                v25 = rd_div_agg.get((code, "2025", rd_key, d), 0.0)
+                div_gr.append(_safe_growth(v26, v25))
+
+            b_codes = ["FF", "MS", "DF", "ELC", "NF"]
+            b26 = sum(rd_div_agg.get((code, "2026", rd_key, d), 0.0) for d in b_codes)
+            b25 = sum(rd_div_agg.get((code, "2025", rd_key, d), 0.0) for d in b_codes)
+
+            noi26, noc26 = rc_agg.get((code, "2026", rc_key), [0.0, 0.0])
+            noi25, noc25 = rc_agg.get((code, "2025", rc_key), [0.0, 0.0])
+            gr_noi = _safe_growth(noi26, noi25)
+            gr_noc = _safe_growth(noc26, noc25)
+
+            basket26 = (b26 / noc26 * 1000.0) if noc26 != 0 else 0.0
+            basket25 = (b25 / noc25 * 1000.0) if noc25 != 0 else 0.0
+            gr_basket = _safe_growth(basket26, basket25)
+
+            vals = [s26, cr, gap, gr_sales, *div_gr, gr_noi, gr_noc, gr_basket]
+            rows_num.append(vals)
+            rows_26.append([format_cell_value(v, is_sales=(i == 0)) for i, v in enumerate(vals)])
+            rows_gr.append([
+                format_cell_value(s26, is_sales=True),
+                format_cell_value(cr),
+                format_cell_value(gap),
+                format_cell_value(gr_sales),
+                *[format_cell_value(x) for x in div_gr],
+                format_cell_value(gr_noi),
+                format_cell_value(gr_noc),
+                format_cell_value(gr_basket),
+            ])
+        cache[code] = (rows_26, rows_gr, rows_num)
+    return cache
+
+def aggregate_enduser(enduser_file):
+    df = pd.read_excel(enduser_file, sheet_name="Rowdata", header=None) if False else None
+    wb = openpyxl.load_workbook(io.BytesIO(enduser_file.getvalue()), read_only=True, data_only=True)
+    sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
+    ws = wb[sheet_lookup.get("rowdata", wb.sheetnames[0])]
+
+    agg = {}  # (store, div) -> [act_mio, ly_mio]
+    first = True
+    for row in ws.iter_rows(values_only=True):
+        if first:
+            first = False
             continue
-        try:
-            num = float(str(g_val).replace(",", "").replace("▲", "-"))
-            num_mio = num / 1_000_000.0 if abs(num) >= 100000 else num
-            sign = "▲" if num < 0 else ""
-            top_items.append(f"{p_clean} {sign}{abs(num_mio):,.0f} Mio")
-        except Exception:
-            top_items.append(f"{p_clean} {g_val} Mio")
-    return top_items
+        if not row or len(row) < 50:
+            continue
+        store = _norm_code(row[0])
+        cat = str(row[1] or "").strip().split(".")[0].zfill(2)
+        div = CAT_TO_DIV.get(cat)
+        if not div:
+            continue
+        act = _to_float(row[48]) / 1_000_000.0
+        ly = _to_float(row[49]) / 1_000_000.0
+        cur = agg.get((store, div), [0.0, 0.0])
+        cur[0] += act
+        cur[1] += ly
+        agg[(store, div)] = cur
+    wb.close()
+    del df
 
-def set_cell_text_center(cell, text, font_size=12):
+    result = {}
+    all_stores = {k[0] for k in agg.keys()}
+    for store in all_stores:
+        rows, tot_act, tot_ly = [], 0.0, 0.0
+        for div in DIV_ORDER:
+            act, ly = agg.get((store, div), [0.0, 0.0])
+            tot_act += act
+            tot_ly += ly
+            gr = ((act - ly) / ly * 100.0) if ly != 0 else 0.0
+            rows.append([format_integer_value(act), format_integer_value(ly), format_cell_value(gr), format_cell_value(act - ly)])
+        tot_gr = ((tot_act - tot_ly) / tot_ly * 100.0) if tot_ly != 0 else 0.0
+        rows.append([format_integer_value(tot_act), format_integer_value(tot_ly), format_cell_value(tot_gr), format_cell_value(tot_act - tot_ly)])
+        result[store] = rows
+    return result
+
+def index_top5(top5_file):
+    wb = openpyxl.load_workbook(io.BytesIO(top5_file.getvalue()), read_only=True, data_only=True)
+    sheet_lookup = {s.strip().lower(): s for s in wb.sheetnames}
+    ws = wb[sheet_lookup.get("by_prod", wb.sheetnames[0])]
+
+    grouped = {}  # (store, grp_code) -> list[str]
+    first = True
+    for row in ws.iter_rows(values_only=True):
+        if first:
+            first = False
+            continue
+        if not row or len(row) < 17:
+            continue
+        store = _norm_code(row[0])
+        grp_code = str(row[6] or "").strip().split(".")[0]
+        key = (store, grp_code)
+        lst = grouped.setdefault(key, [])
+        if len(lst) >= 5:
+            continue
+        p_clean = str(row[2] or "").strip()
+        g_val = row[16]
+        if g_val is None or str(g_val).strip() == "":
+            lst.append(p_clean)
+        else:
+            try:
+                num = float(str(g_val).replace(",", "").replace("▲", "-"))
+                num_mio = num / 1_000_000.0 if abs(num) >= 100000 else num
+                sign = "▲" if num < 0 else ""
+                lst.append(f"{p_clean} {sign}{abs(num_mio):,.0f} Mio")
+            except Exception:
+                lst.append(f"{p_clean} {g_val} Mio")
+    wb.close()
+    return grouped
+
+def set_cell_text_center(cell, text, font_size=11):
     cell.text = str(text)
     cell.vertical_anchor = MSO_ANCHOR.MIDDLE
     for p in cell.text_frame.paragraphs:
@@ -454,7 +513,8 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     if top5_list and len(tf.paragraphs) > 0:
         tf.paragraphs[-1].space_after = Pt(4)
 
-def populate_detail_slide(slide_dtl, store, str_mtd_header, smb_gr_tw, sales_fmt_gr_tw, prof_rows, enduser_data, df_top5):
+def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_rows, enduser_data, top5_map):
+    code = store["code"]
     for shape in slide_dtl.shapes:
         if shape.has_text_frame:
             text_content = shape.text_frame.text
@@ -474,7 +534,7 @@ def populate_detail_slide(slide_dtl, store, str_mtd_header, smb_gr_tw, sales_fmt
                         col_target = c_idx + 2
                         if row_target < len(table.rows) and col_target < len(table.columns):
                             set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=11)
-            elif len(table.columns) < 10:
+            else:
                 first_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[0].cells]) if len(table.rows) > 0 else ""
                 second_row_txt = " ".join([str(c.text or "").strip().lower() for c in table.rows[1].cells]) if len(table.rows) > 1 else ""
                 is_prof_table = ("profesional" in first_row_txt) or ("profesional" in second_row_txt) or (shape.left < 3500000)
@@ -487,23 +547,18 @@ def populate_detail_slide(slide_dtl, store, str_mtd_header, smb_gr_tw, sales_fmt
                             if row_target < len(table.rows) and col_target < len(table.columns):
                                 set_cell_text_center(table.cell(row_target, col_target), str(val), font_size=8)
 
-    top5_retail = get_top5_products_str(df_top5, store["code"], 20)
-    top5_horeka = get_top5_products_str(df_top5, store["code"], 30)
-    top5_service = get_top5_products_str(df_top5, store["code"], 40)
-    top5_enduser = get_top5_products_str(df_top5, store["code"], 50)
-
     for shape in slide_dtl.shapes:
         if shape.has_text_frame:
             tf = shape.text_frame
             text_full = tf.text
             if "GAP Retail" in text_full or "GAP Horeka" in text_full or "GAP Service" in text_full:
                 tf.clear()
-                add_analysis_block(tf, "GAP Retail", sales_fmt_gr_tw[0][2], sales_fmt_gr_tw[0][3], top5_retail)
-                add_analysis_block(tf, "GAP Horeka", sales_fmt_gr_tw[1][2], sales_fmt_gr_tw[1][3], top5_horeka)
-                add_analysis_block(tf, "GAP Service", sales_fmt_gr_tw[2][2], sales_fmt_gr_tw[2][3], top5_service)
+                add_analysis_block(tf, "GAP Retail", sales_fmt_gr_tw[0][2], sales_fmt_gr_tw[0][3], top5_map.get((code, "20"), []))
+                add_analysis_block(tf, "GAP Horeka", sales_fmt_gr_tw[1][2], sales_fmt_gr_tw[1][3], top5_map.get((code, "30"), []))
+                add_analysis_block(tf, "GAP Service", sales_fmt_gr_tw[2][2], sales_fmt_gr_tw[2][3], top5_map.get((code, "40"), []))
             elif "Sales" in text_full or (len(text_full.strip()) == 0 and shape.top > 4000000):
                 tf.clear()
-                add_analysis_block(tf, "Sales", sales_fmt_gr_tw[4][2], sales_fmt_gr_tw[4][3], top5_enduser)
+                add_analysis_block(tf, "Sales", sales_fmt_gr_tw[4][2], sales_fmt_gr_tw[4][3], top5_map.get((code, "50"), []))
 
 if st.button("Generate File PPT", type="primary", use_container_width=True):
     if not excel_file_sales_lw or not excel_file_sales_tw or not excel_file_enduser or not excel_file_top5:
@@ -511,138 +566,136 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
     elif not os.path.exists(TEMPLATE_PPT_PATH):
         st.error(f"File template '{TEMPLATE_PPT_PATH}' tidak ditemukan di folder project!")
     else:
-        with st.spinner("Sedang mengolah data mentah & membuat file PPT..."):
-            lw_bytes = excel_file_sales_lw.getvalue()
-            tw_bytes = excel_file_sales_tw.getvalue()
+        progress = st.progress(0, text="Membaca template & file Excel...")
+        with open(TEMPLATE_PPT_PATH, "rb") as f:
+            template_bytes = f.read()
 
-            wb_sales_lw = openpyxl.load_workbook(io.BytesIO(lw_bytes), data_only=True)
-            ws_sales_lw = wb_sales_lw["PPT"] if "PPT" in wb_sales_lw.sheetnames else wb_sales_lw.active
+        lw_bytes = excel_file_sales_lw.getvalue()
+        tw_bytes = excel_file_sales_tw.getvalue()
 
-            wb_sales_tw = openpyxl.load_workbook(io.BytesIO(tw_bytes), data_only=True)
-            ws_sales_tw = wb_sales_tw["PPT"] if "PPT" in wb_sales_tw.sheetnames else wb_sales_tw.active
+        ppt_lw = index_ppt_sheet(lw_bytes)
+        ppt_tw = index_ppt_sheet(tw_bytes)
+        del lw_bytes
+        gc.collect()
 
-            dfs_extra = get_rd_pnl_rcust_dfs(tw_bytes, None, wb_sales_tw.sheetnames)
+        progress.progress(25, text="Mengagregasi sheet RD, Pnl, RcustEx...")
+        rd_agg, rd_div_agg, pnl_agg, rc_agg = aggregate_rd_pnl_rcust(tw_bytes)
+        del tw_bytes
+        gc.collect()
 
-            try:
-                df_rowdata = pd.read_excel(excel_file_enduser, sheet_name="Rowdata", header=None)
-            except Exception:
-                df_rowdata = pd.read_excel(excel_file_enduser, sheet_name=0, header=None)
+        all_codes = [s["code"] for reg_stores in REGION_MAP.values() for s in reg_stores]
+        smb_cache = build_smb_cache(all_codes, rd_agg, rd_div_agg, pnl_agg, rc_agg)
+        del rd_agg, rd_div_agg, pnl_agg, rc_agg
+        gc.collect()
 
-            try:
-                df_top5 = pd.read_excel(excel_file_top5, sheet_name="By_Prod")
-            except Exception:
-                df_top5 = pd.read_excel(excel_file_top5, sheet_name=0)
+        progress.progress(45, text="Mengagregasi Mentah End User & TOP 50...")
+        enduser_map = aggregate_enduser(excel_file_enduser)
+        top5_map = index_top5(excel_file_top5)
+        gc.collect()
 
-            st.session_state["generated_ppts"] = {}
-            blank_layout = Presentation(TEMPLATE_PPT_PATH).slide_layouts[6]
+        blank_layout = Presentation(io.BytesIO(template_bytes)).slide_layouts[6]
 
-            def build_store_slides(target_prs, store):
-                sales_fmt_lw, sales_num_lw, _, _ = extract_store_sales_raw(ws_sales_lw, store["code"])
-                sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = extract_store_sales_raw(ws_sales_tw, store["code"])
-                smb_26_tw, smb_gr_tw, smb_num_tw = calc_smb_rows(store["code"], dfs_extra)
-                enduser_data = extract_store_data_rowdata(df_rowdata, store["code"])
-                if not (sales_fmt_tw and sales_fmt_lw):
-                    return
+        def append_store_slides(target_prs, store):
+            code = store["code"]
+            if code not in ppt_lw or code not in ppt_tw:
+                return
+            sales_fmt_lw, sales_num_lw, _, _ = parse_sales_block(ppt_lw[code])
+            sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = parse_sales_block(ppt_tw[code])
+            smb_26, smb_gr, smb_num = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
+            enduser_data = enduser_map.get(code)
 
-                temp_prs_cmp = Presentation(TEMPLATE_PPT_PATH)
-                slide_cmp = temp_prs_cmp.slides[2]
-                for shape in slide_cmp.shapes:
-                    if shape.has_text_frame:
-                        text_content = shape.text_frame.text
-                        if "Store" in text_content or "PASAR REBO" in text_content:
-                            set_store_name_text(shape, store["name"])
-                        elif "Performance by Customer" in text_content or "MTD" in text_content:
-                            set_header_text_formatted(shape, f"■ {str_mtd_header} (This Week vs Last Week)", font_size=12)
+            combined_lw = smb_26 + sales_fmt_lw
+            combined_tw = smb_26 + sales_fmt_tw
+            combined_num_lw = smb_num + sales_num_lw
+            combined_num_tw = smb_num + sales_num_tw
 
-                smb_26_lw, _, smb_num_lw = calc_smb_rows(store["code"], dfs_extra)
-                combined_lw = smb_26_lw + sales_fmt_lw
-                combined_tw = smb_26_tw + sales_fmt_tw
-                combined_num_lw = smb_num_lw + sales_num_lw
-                combined_num_tw = smb_num_tw + sales_num_tw
+            temp_prs_cmp = Presentation(io.BytesIO(template_bytes))
+            slide_cmp = temp_prs_cmp.slides[2]
+            for shape in slide_cmp.shapes:
+                if shape.has_text_frame:
+                    text_content = shape.text_frame.text
+                    if "Store" in text_content or "PASAR REBO" in text_content:
+                        set_store_name_text(shape, store["name"])
+                    elif "Performance by Customer" in text_content or "MTD" in text_content:
+                        set_header_text_formatted(shape, f"■ {str_mtd_header} (This Week vs Last Week)", font_size=12)
 
-                for shape in slide_cmp.shapes:
-                    if shape.has_table and len(shape.table.columns) >= 13:
-                        table = shape.table
-                        for grp_idx in range(min(len(combined_tw), 10)):
-                            base_row = (grp_idx * 3) + 2
-                            if base_row < len(table.rows):
-                                set_cell_text_center(table.cell(base_row, 2), str_date_lw, font_size=11)
-                                for c_idx, val in enumerate(combined_lw[grp_idx]):
-                                    set_cell_text_center(table.cell(base_row, c_idx + 3), str(val), font_size=11)
-                            if base_row + 1 < len(table.rows):
-                                set_cell_text_center(table.cell(base_row + 1, 2), str_date_tw, font_size=11)
-                                for c_idx, val in enumerate(combined_tw[grp_idx]):
-                                    set_cell_text_center(table.cell(base_row + 1, c_idx + 3), str(val), font_size=11)
-                            if base_row + 2 < len(table.rows):
-                                for c_idx in range(11):
-                                    gap_calc = combined_num_tw[grp_idx][c_idx] - combined_num_lw[grp_idx][c_idx]
-                                    set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=11)
+            for shape in slide_cmp.shapes:
+                if shape.has_table and len(shape.table.columns) >= 13:
+                    table = shape.table
+                    for grp_idx in range(min(len(combined_tw), 10)):
+                        base_row = (grp_idx * 3) + 2
+                        if base_row < len(table.rows):
+                            set_cell_text_center(table.cell(base_row, 2), str_date_lw, font_size=11)
+                            for c_idx, val in enumerate(combined_lw[grp_idx]):
+                                set_cell_text_center(table.cell(base_row, c_idx + 3), str(val), font_size=11)
+                        if base_row + 1 < len(table.rows):
+                            set_cell_text_center(table.cell(base_row + 1, 2), str_date_tw, font_size=11)
+                            for c_idx, val in enumerate(combined_tw[grp_idx]):
+                                set_cell_text_center(table.cell(base_row + 1, c_idx + 3), str(val), font_size=11)
+                        if base_row + 2 < len(table.rows):
+                            for c_idx in range(11):
+                                gap_calc = combined_num_tw[grp_idx][c_idx] - combined_num_lw[grp_idx][c_idx]
+                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=11)
 
-                new_slide_cmp = target_prs.slides.add_slide(blank_layout)
-                for shape in slide_cmp.shapes:
-                    new_slide_cmp.shapes._spTree.append(shape.element)
+            new_slide_cmp = target_prs.slides.add_slide(blank_layout)
+            for shape in slide_cmp.shapes:
+                new_slide_cmp.shapes._spTree.append(shape.element)
 
-                temp_prs_dtl = Presentation(TEMPLATE_PPT_PATH)
-                slide_dtl = temp_prs_dtl.slides[3]
-                populate_detail_slide(slide_dtl, store, str_mtd_header, smb_gr_tw, sales_fmt_gr_tw, prof_rows_tw, enduser_data, df_top5)
-                new_slide_dtl = target_prs.slides.add_slide(blank_layout)
-                for shape in slide_dtl.shapes:
-                    new_slide_dtl.shapes._spTree.append(shape.element)
+            temp_prs_dtl = Presentation(io.BytesIO(template_bytes))
+            slide_dtl = temp_prs_dtl.slides[3]
+            populate_detail_slide(slide_dtl, store, smb_gr, sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
+            new_slide_dtl = target_prs.slides.add_slide(blank_layout)
+            for shape in slide_dtl.shapes:
+                new_slide_dtl.shapes._spTree.append(shape.element)
 
+        progress.progress(70, text="Menyusun slide PPTX...")
+        if target_choice == "ALL Region (Gabungan)":
+            prs = Presentation(io.BytesIO(template_bytes))
+            update_cover_date(prs, str_cover_date)
             for reg in ["Region 1", "Region 2", "Region 3"]:
-                prs = Presentation(TEMPLATE_PPT_PATH)
-                update_cover_date(prs, str_cover_date)
-                if len(prs.slides) >= 2:
-                    for shape in prs.slides[1].shapes:
-                        if shape.has_text_frame and "Region" in shape.text:
-                            set_region_slide_title(shape, reg)
-                for store in REGION_MAP[reg]:
-                    build_store_slides(prs, store)
-                for _ in range(2):
-                    rId = prs.slides._sldIdLst[2].rId
-                    prs.part.drop_rel(rId)
-                    del prs.slides._sldIdLst[2]
-                output_ppt = io.BytesIO()
-                prs.save(output_ppt)
-                st.session_state["generated_ppts"][reg] = {
-                    "bytes": output_ppt.getvalue(),
-                    "filename": f"Report_{reg}_{datetime.date.today().strftime('%Y%m%d')}.pptx"
-                }
-
-            prs_all = Presentation(TEMPLATE_PPT_PATH)
-            update_cover_date(prs_all, str_cover_date)
-            for reg in ["Region 1", "Region 2", "Region 3"]:
-                temp_prs_reg = Presentation(TEMPLATE_PPT_PATH)
+                temp_prs_reg = Presentation(io.BytesIO(template_bytes))
                 slide_reg = temp_prs_reg.slides[1]
                 for shape in slide_reg.shapes:
                     if shape.has_text_frame and "Region" in shape.text:
                         set_region_slide_title(shape, reg)
-                new_slide_reg = prs_all.slides.add_slide(blank_layout)
+                new_slide_reg = prs.slides.add_slide(blank_layout)
                 for shape in slide_reg.shapes:
                     new_slide_reg.shapes._spTree.append(shape.element)
                 for store in REGION_MAP[reg]:
-                    build_store_slides(prs_all, store)
+                    append_store_slides(prs, store)
             for _ in range(3):
-                rId = prs_all.slides._sldIdLst[1].rId
-                prs_all.part.drop_rel(rId)
-                del prs_all.slides._sldIdLst[1]
-            output_ppt = io.BytesIO()
-            prs_all.save(output_ppt)
-            st.session_state["generated_ppts"] = {
-                "ALL Region (Gabungan)": {
-                    "bytes": output_ppt.getvalue(),
-                    "filename": f"Report_ALL_REGIONS_{datetime.date.today().strftime('%Y%m%d')}.pptx"
-                },
-                **st.session_state["generated_ppts"]
-            }
+                rId = prs.slides._sldIdLst[1].rId
+                prs.part.drop_rel(rId)
+                del prs.slides._sldIdLst[1]
+            filename = f"Report_ALL_REGIONS_{datetime.date.today().strftime('%Y%m%d')}.pptx"
+        else:
+            prs = Presentation(io.BytesIO(template_bytes))
+            update_cover_date(prs, str_cover_date)
+            if len(prs.slides) >= 2:
+                for shape in prs.slides[1].shapes:
+                    if shape.has_text_frame and "Region" in shape.text:
+                        set_region_slide_title(shape, target_choice)
+            for store in REGION_MAP[target_choice]:
+                append_store_slides(prs, store)
+            for _ in range(2):
+                rId = prs.slides._sldIdLst[2].rId
+                prs.part.drop_rel(rId)
+                del prs.slides._sldIdLst[2]
+            filename = f"Report_{target_choice.replace(' ', '_')}_{datetime.date.today().strftime('%Y%m%d')}.pptx"
 
-if st.session_state["generated_ppts"]:
+        out = io.BytesIO()
+        prs.save(out)
+        st.session_state["last_ppt"] = {"name": filename, "bytes": out.getvalue()}
+        del prs, out, enduser_map, top5_map, smb_cache
+        gc.collect()
+        progress.progress(100, text="Selesai!")
+
+if st.session_state["last_ppt"]:
     st.success("✅ Generate Berhasil! Silakan unduh file:")
-    for reg_name, ppt_info in st.session_state["generated_ppts"].items():
-        st.download_button(
-            label=f"📥 Download PPTX {reg_name}",
-            data=ppt_info["bytes"],
-            file_name=ppt_info["filename"],
-            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            key=f"dl_btn_{reg_name}"
-        )
+    st.download_button(
+        label=f"📥 Download {st.session_state['last_ppt']['name']}",
+        data=st.session_state["last_ppt"]["bytes"],
+        file_name=st.session_state["last_ppt"]["name"],
+        mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        use_container_width=True
+    )
