@@ -53,7 +53,7 @@ def get_day_with_suffix(d):
 
 str_mtd_header = f"Performance by Customer y26 {date_this_week.strftime('%b')} MTD {get_day_with_suffix(date_this_week)}"
 
-st.markdown('<div class="section-header">2. UPLOAD FILE SOURCE EXCEL</div>', unsafe_allow_html=True)
+st.markdown('<div class="section-header">2. UPLOAD FILE SOURCE EXCEL (4 FILE)</div>', unsafe_allow_html=True)
 col_up1, col_up2 = st.columns(2)
 with col_up1:
     excel_file_sales_lw = st.file_uploader("Sales LAST WEEK (.xlsx)", type=["xlsx", "xls"])
@@ -66,7 +66,6 @@ with col_up3:
 with col_up4:
     excel_file_top5 = st.file_uploader("TOP 50 GAP By Prod (.xlsx)", type=["xlsx", "xls"])
 
-excel_file_rd_extra = st.file_uploader("Opsional: File terpisah berisi sheet RD / Pnl / RcustEx (.xlsx)", type=["xlsx", "xls"])
 st.markdown('</div>', unsafe_allow_html=True)
 
 TEMPLATE_PPT_PATH = "TEMPLATE.pptx"
@@ -164,14 +163,16 @@ def load_df_sheet(file_bytes, sheet_name):
 
 def get_rd_pnl_rcust_dfs(tw_bytes, extra_bytes, tw_sheetnames):
     dfs = {"RD": None, "Pnl": None, "RcustEx": None}
+    sheet_lookup = {s.strip().lower(): s for s in (tw_sheetnames or [])}
     for name in dfs.keys():
         if extra_bytes:
             df = load_df_sheet(extra_bytes, name)
             if df is not None:
                 dfs[name] = df
                 continue
-        if tw_bytes and name in tw_sheetnames:
-            dfs[name] = load_df_sheet(tw_bytes, name)
+        actual_name = sheet_lookup.get(name.lower())
+        if tw_bytes and actual_name:
+            dfs[name] = load_df_sheet(tw_bytes, actual_name)
     return dfs
 
 def calc_smb_rows(store_code, dfs):
@@ -462,12 +463,11 @@ def populate_detail_slide(slide_dtl, store, str_mtd_header, smb_gr_tw, sales_fmt
             elif "Performance by Customer" in text_content or "MTD" in text_content:
                 set_header_text_formatted(shape, f"■ {str_mtd_header}", font_size=12)
 
-    combined_rows = smb_gr_tw + sales_fmt_gr_tw  # 3 (Small/Medium/Big) + 7 (Retailer..Total All)
+    combined_rows = smb_gr_tw + sales_fmt_gr_tw
     for shape in slide_dtl.shapes:
         if shape.has_table:
             table = shape.table
             if len(table.columns) >= 10:
-                # Baris data dimulai dari baris 4 (row_target = r_idx + 3)
                 for r_idx, row_data in enumerate(combined_rows):
                     for c_idx, val in enumerate(row_data):
                         row_target = r_idx + 3
@@ -514,7 +514,6 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
         with st.spinner("Sedang mengolah data mentah & membuat file PPT..."):
             lw_bytes = excel_file_sales_lw.getvalue()
             tw_bytes = excel_file_sales_tw.getvalue()
-            extra_bytes = excel_file_rd_extra.getvalue() if excel_file_rd_extra else None
 
             wb_sales_lw = openpyxl.load_workbook(io.BytesIO(lw_bytes), data_only=True)
             ws_sales_lw = wb_sales_lw["PPT"] if "PPT" in wb_sales_lw.sheetnames else wb_sales_lw.active
@@ -522,8 +521,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
             wb_sales_tw = openpyxl.load_workbook(io.BytesIO(tw_bytes), data_only=True)
             ws_sales_tw = wb_sales_tw["PPT"] if "PPT" in wb_sales_tw.sheetnames else wb_sales_tw.active
 
-            extra_sheetnames = openpyxl.load_workbook(io.BytesIO(extra_bytes), read_only=True).sheetnames if extra_bytes else []
-            dfs_extra = get_rd_pnl_rcust_dfs(tw_bytes, extra_bytes, wb_sales_tw.sheetnames if not extra_bytes else extra_sheetnames)
+            dfs_extra = get_rd_pnl_rcust_dfs(tw_bytes, None, wb_sales_tw.sheetnames)
 
             try:
                 df_rowdata = pd.read_excel(excel_file_enduser, sheet_name="Rowdata", header=None)
