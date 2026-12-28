@@ -512,7 +512,6 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
         tf.paragraphs[-1].space_after = Pt(2)
 
 def _build_cmp_group_row_map(table):
-    """Map label grup (small..total all) -> row index awal grup di tabel Slide 3."""
     mapping = {}
     for r_i, row in enumerate(table.rows):
         txt = (row.cells[0].text or "").strip().lower()
@@ -636,10 +635,10 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 return
             sales_fmt_lw, sales_num_lw, _, _ = parse_sales_block(ppt_lw[code])
             sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = parse_sales_block(ppt_tw[code])
-            smb_26, _, smb_num = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
+            smb_26, smb_gr, smb_num = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
             enduser_data = enduser_map.get(code)
 
-            # --- SLIDE 3: Struktur template = col 0 Cus. Grp, col 1 Sts Date, col 2..12 data ---
+            # --- SLIDE 3: Sts Date di kolom ke-4 (index 3), data mulai kolom ke-5 (index 4) ---
             temp_prs_cmp = Presentation(io.BytesIO(template_bytes))
             slide_cmp = temp_prs_cmp.slides[2]
             for shape in slide_cmp.shapes:
@@ -654,10 +653,10 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 if shape.has_table and len(shape.table.columns) >= 13:
                     table = shape.table
                     grp_map = _build_cmp_group_row_map(table)
-                    date_col = 1
-                    data_col_start = 2
+                    date_col = 3 if len(table.columns) >= 14 else 1
+                    data_col_start = date_col + 1
 
-                    # SMB: isi baris TW (base_row + 1) saja, biarkan baris Gap kosong agar tidak muncul 0.0
+                    # SMB: isi baris TW (base_row + 1) saja, biarkan Gap kosong
                     for s_idx, lbl in enumerate(SMB_LABELS):
                         if s_idx >= len(smb_26):
                             break
@@ -700,7 +699,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
             # --- SLIDE 4 ---
             temp_prs_dtl = Presentation(io.BytesIO(template_bytes))
             slide_dtl = temp_prs_dtl.slides[3]
-            populate_detail_slide(slide_dtl, store, smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))[1], sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
+            populate_detail_slide(slide_dtl, store, smb_gr, sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
             new_slide_dtl = target_prs.slides.add_slide(blank_layout)
             for shape in slide_dtl.shapes:
                 new_slide_dtl.shapes._spTree.append(shape.element)
