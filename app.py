@@ -64,12 +64,12 @@ with col_up2:
 
 col_up3, col_up4 = st.columns(2)
 with col_up3:
-    excel_file_enduser = st.file_uploader("Mentah End User (.xlsx)", type=["xlsx", "xls"])
+    excel_file_enduser = st.file_uploader("Sales Value (.xlsx)", type=["xlsx", "xls"])
 with col_up4:
     excel_file_top5 = st.file_uploader("TOP 50 GAP By Prod (.xlsx)", type=["xlsx", "xls"])
 
 target_choice = st.selectbox(
-    "Target Output (generate per region menghemat RAM di Streamlit Cloud)",
+    "Region",
     ["Region 1", "Region 2", "Region 3", "ALL Region (Gabungan)"]
 )
 st.markdown('</div>', unsafe_allow_html=True)
@@ -650,7 +650,7 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
         del rd_lw, rd_div_lw, pnl_lw, rc_lw, rd_tw, rd_div_tw, pnl_tw, rc_tw
         gc.collect()
 
-        progress.progress(45, text="Mengagregasi Mentah End User & TOP 50...")
+        progress.progress(45, text="Mengagregasi Sales Value & TOP 50...")
         enduser_map = aggregate_enduser(excel_file_enduser)
         top5_map = index_top5(excel_file_top5)
         gc.collect()
