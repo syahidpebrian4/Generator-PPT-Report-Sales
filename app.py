@@ -1,6 +1,5 @@
 import streamlit as st
 import openpyxl
-import pandas as pd
 from pptx import Presentation
 from pptx.util import Pt
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
@@ -113,9 +112,9 @@ for div_name, cat_list in {
         CAT_TO_DIV[c.zfill(2)] = div_name
 
 DIV_ORDER = ["Fresh Food", "Meal Solution", "Dry Food", "Non Food Int"]
-
 SMB_LABELS = ["small", "medium", "big"]
 SALES_LABELS = ["retailer", "horeka", "services", "professional", "end user", "trader", "total all"]
+ALL_GRP_LABELS = SMB_LABELS + SALES_LABELS
 
 def _to_float(val):
     if val is None or str(val).strip() == "":
@@ -512,16 +511,25 @@ def add_analysis_block(tf, header_title, gap_val, gr_val, top5_list):
     if top5_list and len(tf.paragraphs) > 0:
         tf.paragraphs[-1].space_after = Pt(2)
 
-def _build_label_row_map(table):
+def _build_cmp_group_row_map(table):
+    """Map label grup (small..total all) -> row index awal grup di tabel Slide 3."""
+    mapping = {}
+    for r_i, row in enumerate(table.rows):
+        txt = (row.cells[0].text or "").strip().lower()
+        if txt == "service":
+            txt = "services"
+        if txt in ALL_GRP_LABELS and txt not in mapping:
+            mapping[txt] = r_i
+    return mapping
+
+def _build_detail_row_map(table):
     mapping = {}
     for r_i, row in enumerate(table.rows):
         for c_i in range(min(3, len(row.cells))):
             txt = (row.cells[c_i].text or "").strip().lower()
-            if not txt:
-                continue
             if txt == "service":
                 txt = "services"
-            if txt in (SMB_LABELS + SALES_LABELS) and txt not in mapping:
+            if txt in ALL_GRP_LABELS and txt not in mapping:
                 mapping[txt] = r_i
     return mapping
 
@@ -539,8 +547,7 @@ def populate_detail_slide(slide_dtl, store, smb_gr_tw, sales_fmt_gr_tw, prof_row
         if shape.has_table:
             table = shape.table
             if len(table.columns) >= 10:
-                row_map = _build_label_row_map(table)
-                # Kolom ke-4 (index 3) untuk tabel 14 kolom, atau index 2 jika 13 kolom
+                row_map = _build_detail_row_map(table)
                 col_start = 3 if len(table.columns) >= 14 else 2
 
                 for idx, lbl in enumerate(SMB_LABELS):
@@ -629,14 +636,10 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
                 return
             sales_fmt_lw, sales_num_lw, _, _ = parse_sales_block(ppt_lw[code])
             sales_fmt_tw, sales_num_tw, sales_fmt_gr_tw, prof_rows_tw = parse_sales_block(ppt_tw[code])
-            smb_26, smb_gr, smb_num = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
+            smb_26, _, smb_num = smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))
             enduser_data = enduser_map.get(code)
 
-            combined_lw = smb_26 + sales_fmt_lw
-            combined_tw = smb_26 + sales_fmt_tw
-            combined_num_lw = smb_num + sales_num_lw
-            combined_num_tw = smb_num + sales_num_tw
-
+            # --- SLIDE 3: Struktur template = col 0 Cus. Grp, col 1 Sts Date, col 2..12 data ---
             temp_prs_cmp = Presentation(io.BytesIO(template_bytes))
             slide_cmp = temp_prs_cmp.slides[2]
             for shape in slide_cmp.shapes:
@@ -650,28 +653,54 @@ if st.button("Generate File PPT", type="primary", use_container_width=True):
             for shape in slide_cmp.shapes:
                 if shape.has_table and len(shape.table.columns) >= 13:
                     table = shape.table
-                    for grp_idx in range(min(len(combined_tw), 10)):
-                        base_row = (grp_idx * 3) + 2
-                        if base_row < len(table.rows):
-                            set_cell_text_center(table.cell(base_row, 2), str_date_lw, font_size=10)
-                            for c_idx, val in enumerate(combined_lw[grp_idx]):
-                                set_cell_text_center(table.cell(base_row, c_idx + 3), str(val), font_size=10)
+                    grp_map = _build_cmp_group_row_map(table)
+                    date_col = 1
+                    data_col_start = 2
+
+                    # SMB: isi baris TW (base_row + 1) saja, biarkan baris Gap kosong agar tidak muncul 0.0
+                    for s_idx, lbl in enumerate(SMB_LABELS):
+                        if s_idx >= len(smb_26):
+                            break
+                        base_row = grp_map.get(lbl, (s_idx * 3) + 2)
                         if base_row + 1 < len(table.rows):
-                            set_cell_text_center(table.cell(base_row + 1, 2), str_date_tw, font_size=10)
-                            for c_idx, val in enumerate(combined_tw[grp_idx]):
-                                set_cell_text_center(table.cell(base_row + 1, c_idx + 3), str(val), font_size=10)
+                            set_cell_text_center(table.cell(base_row + 1, date_col), str_date_tw, font_size=9.5)
+                            for c_idx, val in enumerate(smb_26[s_idx]):
+                                if data_col_start + c_idx < len(table.columns):
+                                    set_cell_text_center(table.cell(base_row + 1, data_col_start + c_idx), str(val), font_size=9.5)
+
+                    # Retailer .. Total All: LW (base_row), TW (base_row + 1), Gap (base_row + 2)
+                    for grp_idx, lbl in enumerate(SALES_LABELS):
+                        if grp_idx >= len(sales_fmt_tw):
+                            break
+                        base_row = grp_map.get(lbl, ((grp_idx + 3) * 3) + 2)
+                        if base_row < len(table.rows):
+                            set_cell_text_center(table.cell(base_row, date_col), str_date_lw, font_size=9.5)
+                            for c_idx, val in enumerate(sales_fmt_lw[grp_idx]):
+                                if data_col_start + c_idx < len(table.columns):
+                                    set_cell_text_center(table.cell(base_row, data_col_start + c_idx), str(val), font_size=9.5)
+                        if base_row + 1 < len(table.rows):
+                            set_cell_text_center(table.cell(base_row + 1, date_col), str_date_tw, font_size=9.5)
+                            for c_idx, val in enumerate(sales_fmt_tw[grp_idx]):
+                                if data_col_start + c_idx < len(table.columns):
+                                    set_cell_text_center(table.cell(base_row + 1, data_col_start + c_idx), str(val), font_size=9.5)
                         if base_row + 2 < len(table.rows):
                             for c_idx in range(11):
-                                gap_calc = combined_num_tw[grp_idx][c_idx] - combined_num_lw[grp_idx][c_idx]
-                                set_cell_text_center(table.cell(base_row + 2, c_idx + 3), format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])), font_size=10)
+                                gap_calc = sales_num_tw[grp_idx][c_idx] - sales_num_lw[grp_idx][c_idx]
+                                if data_col_start + c_idx < len(table.columns):
+                                    set_cell_text_center(
+                                        table.cell(base_row + 2, data_col_start + c_idx),
+                                        format_cell_value(gap_calc, is_sales=(c_idx in [0, 4, 5, 6, 7, 8, 9, 10])),
+                                        font_size=9.5
+                                    )
 
             new_slide_cmp = target_prs.slides.add_slide(blank_layout)
             for shape in slide_cmp.shapes:
                 new_slide_cmp.shapes._spTree.append(shape.element)
 
+            # --- SLIDE 4 ---
             temp_prs_dtl = Presentation(io.BytesIO(template_bytes))
             slide_dtl = temp_prs_dtl.slides[3]
-            populate_detail_slide(slide_dtl, store, smb_gr, sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
+            populate_detail_slide(slide_dtl, store, smb_cache.get(code, ([[]]*3, [[]]*3, [[0.0]*11]*3))[1], sales_fmt_gr_tw, prof_rows_tw, enduser_data, top5_map)
             new_slide_dtl = target_prs.slides.add_slide(blank_layout)
             for shape in slide_dtl.shapes:
                 new_slide_dtl.shapes._spTree.append(shape.element)
